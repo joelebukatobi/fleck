@@ -1801,8 +1801,7 @@ impl cosmic::Application for Fleck {
                 let description = self
                     .reminder_form
                     .as_ref()
-                    .map(|form| form.description.clone())
-                    .unwrap_or_default();
+                    .map_or_default(|form| form.description.clone());
                 self.reminder_description = text_editor::Content::with_text(&description);
                 Task::none()
             }
