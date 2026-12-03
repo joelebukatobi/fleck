@@ -192,3 +192,19 @@ flatpak:
 #   curl -fsSLO https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/master/cargo/flatpak-cargo-generator.py
 flatpak-sources generator='flatpak-cargo-generator.py' python='.venv/bin/python':
     {{python}} {{generator}} Cargo.lock -o flatpak/cargo-sources.json
+
+# A development install: everything a user's install has - desktop entries, the
+# D-Bus service, icons, autostart - except that the binary on PATH is a symlink
+# to this checkout's release build. `cargo build --release` is then the whole
+# edit-run loop, with no copying, and the panel, the app library and D-Bus
+# activation all run exactly what you just built.
+install-dev: install-user
+    ln -sf "{{justfile_directory()}}/{{bin-src}}" "{{user-bin-dst}}"
+    @echo "{{user-bin-dst}} -> {{bin-src}}"
+
+# Run the last `just flatpak` build inside its sandbox without installing or
+# exporting it again - the quick way to check a permission or a path. It runs
+# what was built, so build first if the code has changed since.
+flatpak-run *args:
+    flatpak-builder --run "{{cargo-target-dir}}/flatpak/state" \
+        "{{cargo-target-dir}}/flatpak/{{flatpak-id}}.json" fleck {{args}}
