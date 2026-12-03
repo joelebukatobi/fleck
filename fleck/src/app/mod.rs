@@ -503,6 +503,10 @@ pub struct Fleck {
     /// The note window waiting on the speech model to arrive. Dictation needs a
     /// 142 MB model, and the first press of a microphone fetches it.
     fetching_model: Option<window::Id>,
+    /// The notes that were on screen when they were last put away together,
+    /// so showing them again brings back those rather than every note Fleck
+    /// has - see `toggle_all`.
+    stashed: Vec<Uuid>,
     /// The note window the reminder form belongs to, when it was opened from a
     /// note's own menu. The form is then a popover on that note rather than a
     /// dialog on the list: Wayland will not let Fleck raise the list over the
@@ -786,15 +790,38 @@ impl Fleck {
         let uuids: Vec<Uuid> = self.notes.keys().copied().collect();
         let visible: Vec<bool> = uuids.iter().map(|&id| self.is_visible(id)).collect();
         let show = next_all_visible(&visible);
+        if show {
+            // Put back what was last put away, not every note there is: with
+            // a drawerful of notes, showing them all buries the desktop.
+            // Nothing stashed (a fresh run) means every note, which is the
+            // only sense "show them" can have then.
+            let restoring: Vec<Uuid> = self
+                .stashed
+                .iter()
+                .copied()
+                .filter(|uuid| self.notes.contains_key(uuid))
+                .collect();
+            let restoring = if restoring.is_empty() {
+                uuids
+            } else {
+                restoring
+            };
+            self.stashed.clear();
+            let tasks = restoring
+                .into_iter()
+                .map(|id| self.show_note(id))
+                .collect::<Vec<_>>();
+            return (true, Task::batch(tasks));
+        }
+        // On the way down, remember who was up.
+        self.stashed = uuids
+            .iter()
+            .copied()
+            .filter(|&id| self.is_visible(id))
+            .collect();
         let tasks = uuids
             .into_iter()
-            .map(|id| {
-                if show {
-                    self.show_note(id)
-                } else {
-                    self.hide_note(id)
-                }
-            })
+            .map(|id| self.hide_note(id))
             .collect::<Vec<_>>();
         (show, Task::batch(tasks))
     }
@@ -948,14 +975,23 @@ impl Fleck {
     fn handle_dbus_request(&mut self, request: dbus::Request) -> Task<Message> {
         match request {
             dbus::Request::ListNotes(reply) => {
-                let list = self
-                    .notes
-                    .iter()
-                    .map(|(uuid, note)| {
+                // Most recently edited first, like the notes list itself: a
+                // caller showing only the first few - the panel menu does -
+                // then shows the notes that matter rather than whichever ones
+                // the map happened to hand over.
+                let mut notes: Vec<&Note> = self.notes.values().collect();
+                notes.sort_by(|a, b| {
+                    self.note_mtime(b.frontmatter.uuid)
+                        .cmp(&self.note_mtime(a.frontmatter.uuid))
+                });
+                let list = notes
+                    .into_iter()
+                    .map(|note| {
+                        let uuid = note.frontmatter.uuid;
                         (
                             uuid.to_string(),
                             fleck_core::display_name(note).to_string(),
-                            self.is_visible(*uuid),
+                            self.is_visible(uuid),
                         )
                     })
                     .collect();
@@ -1380,6 +1416,7 @@ impl cosmic::Application for Fleck {
             recording: None,
             transcribing: None,
             fetching_model: None,
+            stashed: Vec::new(),
             reminder_window: None,
             stub_hovered: None,
             strip_hovered: None,
@@ -2239,6 +2276,7 @@ mod tests {
             recording: None,
             transcribing: None,
             fetching_model: None,
+            stashed: Vec::new(),
             reminder_window: None,
             stub_hovered: None,
             strip_hovered: None,
@@ -2730,6 +2768,60 @@ mod tests {
 
     /// A pick on a note that was deleted between the list rendering and the
     /// click does nothing at all: `show_note` no-ops, and the list stays.
+    /// Putting the notes away and bringing them back brings back the ones
+    /// that were there, not every note in the drawer.
+    #[test]
+    fn showing_again_restores_only_what_was_put_away() {
+        let tmp = std::env::temp_dir().join(format!("fleck-test-stash-{}", Uuid::new_v4()));
+        let mut app = make_fleck(Store::new(&tmp));
+        let mut uuids = Vec::new();
+        for _ in 0..3 {
+            let note = sample_note();
+            let uuid = note.frontmatter.uuid;
+            app.store.save(&note).unwrap();
+            app.notes.insert(uuid, note);
+            uuids.push(uuid);
+        }
+        // Two of the three are on screen.
+        app.intent_visible.show(uuids[0]);
+        app.intent_visible.show(uuids[1]);
+
+        let (visible, _) = app.toggle_all();
+        assert!(!visible, "with notes up, the toggle puts them away");
+        assert!(uuids.iter().all(|&uuid| !app.is_visible(uuid)));
+
+        let (visible, _) = app.toggle_all();
+
+        assert!(visible);
+        assert!(app.is_visible(uuids[0]), "the notes that were up come back");
+        assert!(app.is_visible(uuids[1]));
+        assert!(
+            !app.is_visible(uuids[2]),
+            "the one that was never up stays down"
+        );
+
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    /// With nothing stashed - a fresh run - "show them" can only mean all of
+    /// them.
+    #[test]
+    fn showing_with_nothing_stashed_shows_every_note() {
+        let tmp = std::env::temp_dir().join(format!("fleck-test-stash-none-{}", Uuid::new_v4()));
+        let mut app = make_fleck(Store::new(&tmp));
+        let note = sample_note();
+        let uuid = note.frontmatter.uuid;
+        app.store.save(&note).unwrap();
+        app.notes.insert(uuid, note);
+
+        let (visible, _) = app.toggle_all();
+
+        assert!(visible);
+        assert!(app.is_visible(uuid));
+
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
     #[test]
     fn pick_note_on_a_missing_note_leaves_it_unshown() {
         let tmp = std::env::temp_dir().join(format!("fleck-test-pick-missing-{}", Uuid::new_v4()));
