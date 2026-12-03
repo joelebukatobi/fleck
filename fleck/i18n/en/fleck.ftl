@@ -125,3 +125,9 @@ reminder-location = Location
 reminder-done = Done { $when }
 reminders-clear-done = Clear finished
 getting-speech-model = Getting the speech model, about 142 MB
+
+# The panel applet's menu.
+applet-show-notes = Show notes
+applet-hide-notes = Hide notes
+applet-quit = Quit
+applet-open = Open Fleck

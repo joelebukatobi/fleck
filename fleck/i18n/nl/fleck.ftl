@@ -125,3 +125,9 @@ reminder-location = Locatie
 reminder-done = Klaar { $when }
 reminders-clear-done = Afgeronde wissen
 getting-speech-model = Spraakmodel downloaden, ongeveer 142 MB
+
+# The panel applet's menu.
+applet-show-notes = Notities tonen
+applet-hide-notes = Notities verbergen
+applet-quit = Afsluiten
+applet-open = Fleck openen

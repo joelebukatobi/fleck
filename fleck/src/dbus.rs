@@ -43,7 +43,12 @@ pub enum Request {
     /// Opens the notes list window, or raises it if already open. This is
     /// how a second `fleck` launch (which loses the D-Bus name race and
     /// exits immediately - see `main.rs`) gets the user back to the list.
-    ShowList(oneshot::Sender<()>),
+    /// Opens the notes list, or raises it. The string is an xdg-activation
+    /// token from the caller, or empty: Wayland only lets a window come
+    /// forward when something that already has focus hands over a token, so a
+    /// panel applet passing one is the difference between the list appearing
+    /// and nothing happening at all.
+    ShowList(String, oneshot::Sender<()>),
     Quit,
 }
 
@@ -181,11 +186,11 @@ impl FleckInterface {
         Ok(visible)
     }
 
-    async fn show_list(&self) -> fdo::Result<()> {
+    async fn show_list(&self, activation_token: &str) -> fdo::Result<()> {
         let (tx, rx) = oneshot::channel();
         self.requests
             .clone()
-            .send(Request::ShowList(tx))
+            .send(Request::ShowList(activation_token.to_string(), tx))
             .await
             .map_err(|_| dead_app())?;
         rx.await.map_err(|_| dead_app())

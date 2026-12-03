@@ -125,3 +125,9 @@ reminder-location = Lieu
 reminder-done = Terminé { $when }
 reminders-clear-done = Effacer les rappels terminés
 getting-speech-model = Téléchargement du modèle vocal, environ 142 Mo
+
+# The panel applet's menu.
+applet-show-notes = Afficher les notes
+applet-hide-notes = Masquer les notes
+applet-quit = Quitter
+applet-open = Ouvrir Fleck

@@ -253,9 +253,25 @@ Modelled on the Windows Sticky Notes list window.
 
 - An icon that lives permanently in the COSMIC top panel: `fleck --applet`, the
   same program as the app, not a separate binary.
-- Clicking it opens the full notes list window — the same as launching Fleck from
-  the app library. No popup of its own.
-- If Fleck isn't running, clicking it starts Fleck.
+- **Clicking it opens Fleck's window** — the full notes list, the same as
+  launching Fleck from the app library. If Fleck isn't running, this starts it.
+- **Right-clicking it opens a menu**, in this order:
+  - **Open Fleck** — the same as a left-click, so the menu lists everything the
+    applet can do.
+  - **Add Note** — makes a note and opens it.
+  - **Show notes** / **Hide notes** — which one it offers depends on whether
+    anything is on screen. Hiding puts every open note away; showing brings back
+    the ones that were put away, not every note Fleck has.
+  - **The five most recent notes, by name** — picking one brings that note up.
+  - **Quit** — closes Fleck. The applet stays in the panel.
+- Only the five most recently edited notes are listed: the menu is a way back to
+  what you were just doing, not a second notes list.
+- The menu is built from what Fleck reports when you right-click, so it never
+  rearranges itself under the pointer.
+- Opening Fleck's window, from either button, asks the compositor for an
+  activation token and hands it
+  to the running Fleck, which is what lets the window come forward. Without one,
+  Wayland leaves it wherever it was in the stack.
 
 ## Dialogs
 

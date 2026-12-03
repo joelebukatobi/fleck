@@ -125,3 +125,9 @@ reminder-location = Ort
 reminder-done = Erledigt { $when }
 reminders-clear-done = Erledigte entfernen
 getting-speech-model = Spracherkennungsmodell wird geladen, etwa 142 MB
+
+# The panel applet's menu.
+applet-show-notes = Notizen zeigen
+applet-hide-notes = Notizen ausblenden
+applet-quit = Beenden
+applet-open = Fleck öffnen

@@ -95,3 +95,9 @@ reminder-location = 地点
 reminder-done = 已完成 { $when }
 reminders-clear-done = 清除已完成
 getting-speech-model = 正在下载语音模型，约 142 MB
+
+# The panel applet's menu.
+applet-show-notes = 显示便签
+applet-hide-notes = 隐藏便签
+applet-quit = 退出
+applet-open = 打开 Fleck

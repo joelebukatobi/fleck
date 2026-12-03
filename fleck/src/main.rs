@@ -38,7 +38,7 @@ trait Fleck {
     fn new_note(&self) -> zbus::Result<String>;
     fn delete_note(&self, uuid: &str) -> zbus::Result<()>;
     fn toggle_all(&self) -> zbus::Result<bool>;
-    fn show_list(&self) -> zbus::Result<()>;
+    fn show_list(&self, activation_token: &str) -> zbus::Result<()>;
     fn quit(&self) -> zbus::Result<()>;
 }
 
@@ -442,7 +442,12 @@ fn main() -> cosmic::iced::Result {
             let code = zbus::block_on(async {
                 match tokio::time::timeout(RELAUNCH_TIMEOUT, async {
                     let proxy = connect().await?;
-                    proxy.show_list().await
+                    // A second `fleck` launched from the panel carries the
+                    // compositor's activation token in its environment; handing
+                    // it to the instance that is already running is what lets
+                    // that one bring its window forward.
+                    let token = std::env::var("XDG_ACTIVATION_TOKEN").unwrap_or_default();
+                    proxy.show_list(&token).await
                 })
                 .await
                 {

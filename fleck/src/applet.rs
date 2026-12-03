@@ -2,7 +2,9 @@
 //! panel. Clicking it asks the running `fleck` instance
 //! (`io.github.joelebukatobi.Fleck` on the session bus) to show its notes
 //! list window; if nothing owns that name, it starts `fleck` (itself, with
-//! no `--applet` flag). No popup, no menu - see docs/ux.md "Panel applet".
+//! no `--applet` flag). Right-clicking opens a menu: a new note, showing or
+//! hiding every note at once, the open notes by name, and Quit - see
+//! docs/ux.md "Panel applet".
 //!
 //! Formerly the separate `cosmic-ext-applet-fleck` binary/crate; merged into
 //! `fleck` so only one binary (and one statically-linked copy of libcosmic)
@@ -13,6 +15,9 @@
 use std::time::Duration;
 
 use cosmic::app::{Core, Task};
+use cosmic::applet::token::subscription::{
+    activation_token_subscription, TokenRequest, TokenUpdate,
+};
 use cosmic::Element;
 
 use crate::icons;
@@ -36,7 +41,15 @@ const CLICK_TIMEOUT: Duration = Duration::from_secs(3);
     interface = "io.github.joelebukatobi.Fleck"
 )]
 trait Fleck {
-    fn show_list(&self) -> zbus::Result<()>;
+    fn show_list(&self, activation_token: &str) -> zbus::Result<()>;
+    /// Each note's uuid, its name, and whether it is on screen.
+    fn list_notes(&self) -> zbus::Result<Vec<(String, String, bool)>>;
+    fn show_note(&self, uuid: &str) -> zbus::Result<bool>;
+    fn new_note(&self) -> zbus::Result<String>;
+    /// Shows every note, or hides every note - whichever the running Fleck
+    /// decides from what is currently visible.
+    fn toggle_all(&self) -> zbus::Result<bool>;
+    fn quit(&self) -> zbus::Result<()>;
 }
 
 /// What `try_show_list` learned, in a form `handle_click` can act on
@@ -61,7 +74,7 @@ fn is_not_running(err: &zbus::fdo::Error) -> bool {
     )
 }
 
-async fn try_show_list() -> ShowListOutcome {
+async fn try_show_list(token: String) -> ShowListOutcome {
     let connection = match zbus::Connection::session().await {
         Ok(c) => c,
         Err(e) => return ShowListOutcome::Failed(e.to_string()),
@@ -70,7 +83,7 @@ async fn try_show_list() -> ShowListOutcome {
         Ok(p) => p,
         Err(e) => return ShowListOutcome::Failed(e.to_string()),
     };
-    match tokio::time::timeout(CLICK_TIMEOUT, proxy.show_list()).await {
+    match tokio::time::timeout(CLICK_TIMEOUT, proxy.show_list(&token)).await {
         Ok(Ok(())) => ShowListOutcome::Shown,
         Ok(Err(e)) => {
             let fdo_err = zbus::fdo::Error::from(e);
@@ -100,6 +113,13 @@ fn app_command() -> std::io::Result<std::process::Command> {
 /// reaps it on a background thread so it never lingers as a zombie. The
 /// thread only waits on the child; it does not block the applet's UI.
 fn spawn_app() {
+    spawn_app_with_token("");
+}
+
+/// Starts the app, handing on the compositor's activation token so the window
+/// it opens is allowed to take focus. Without one, a window opened from a
+/// panel click can come up behind what you were looking at.
+fn spawn_app_with_token(token: &str) {
     let mut command = match app_command() {
         Ok(command) => command,
         Err(e) => {
@@ -107,6 +127,10 @@ fn spawn_app() {
             return;
         }
     };
+    if !token.is_empty() {
+        command.env("XDG_ACTIVATION_TOKEN", token);
+        command.env("DESKTOP_STARTUP_ID", token);
+    }
     match command.spawn() {
         Ok(mut child) => {
             std::thread::spawn(move || {
@@ -119,10 +143,109 @@ fn spawn_app() {
     }
 }
 
-async fn handle_click() {
-    match try_show_list().await {
+/// One of the things the right-click menu can ask Fleck to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuAction {
+    NewNote,
+    ToggleAll,
+    Quit,
+}
+
+/// Runs a menu action against the running Fleck. Starting Fleck first when it
+/// is not running only makes sense for the actions that want it there: asking
+/// a Fleck that has already gone to quit is done.
+async fn handle_menu(action: MenuAction, uuid: Option<String>) {
+    let Some(proxy) = proxy().await else {
+        if action != MenuAction::Quit {
+            spawn_app();
+        }
+        return;
+    };
+    let call = async {
+        match (action, &uuid) {
+            (MenuAction::NewNote, _) => proxy.new_note().await.map(|_| ()),
+            (MenuAction::ToggleAll, _) => proxy.toggle_all().await.map(|_| ()),
+            (MenuAction::Quit, _) => proxy.quit().await,
+        }
+    };
+    match tokio::time::timeout(CLICK_TIMEOUT, call).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            let error = zbus::fdo::Error::from(error);
+            if is_not_running(&error) {
+                if action != MenuAction::Quit {
+                    spawn_app();
+                }
+            } else {
+                tracing::warn!("{action:?} failed: {error}");
+            }
+        }
+        Err(_) => tracing::warn!("{action:?} timed out"),
+    }
+}
+
+/// Shows the note with `uuid`, the one menu action that names a note.
+async fn handle_show_note(uuid: String) {
+    let Some(proxy) = proxy().await else {
+        return;
+    };
+    match tokio::time::timeout(CLICK_TIMEOUT, proxy.show_note(&uuid)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => tracing::warn!("ShowNote failed: {error}"),
+        Err(_) => tracing::warn!("ShowNote timed out"),
+    }
+}
+
+/// How wide the right-click menu is. Wide enough for a note's name to be
+/// worth reading, narrow enough not to sprawl across the panel.
+const MENU_WIDTH: u32 = 220;
+/// How tall it may grow: four fixed items plus `MENU_NOTES` named ones.
+const MENU_HEIGHT: u32 = 360;
+
+/// Space above and below an item's label, so the highlight behind it is a band
+/// rather than a hug.
+const MENU_ITEM_PADDING_Y: u16 = 8;
+/// Space at the sides of an item's label.
+const MENU_ITEM_PADDING_X: u16 = 12;
+
+/// How many notes the menu lists: the most recent few, not the drawer.
+const MENU_NOTES: usize = 5;
+
+/// The notes a running Fleck knows about, for the menu. An empty list is what
+/// a menu with no notes in it looks like, which is also what you get when
+/// Fleck is not running at all.
+async fn list_notes() -> Vec<(String, String, bool)> {
+    let Some(proxy) = proxy().await else {
+        return Vec::new();
+    };
+    match tokio::time::timeout(CLICK_TIMEOUT, proxy.list_notes()).await {
+        // Fleck answers most recently edited first, so this is the latest few.
+        Ok(Ok(mut notes)) => {
+            notes.truncate(MENU_NOTES);
+            notes
+        }
+        Ok(Err(error)) => {
+            tracing::debug!("ListNotes failed: {error}");
+            Vec::new()
+        }
+        Err(_) => {
+            tracing::warn!("ListNotes timed out");
+            Vec::new()
+        }
+    }
+}
+
+/// A proxy onto the running Fleck, or `None` if the session bus or the proxy
+/// itself could not be reached - which includes Fleck not running.
+async fn proxy() -> Option<FleckProxy<'static>> {
+    let connection = zbus::Connection::session().await.ok()?;
+    FleckProxy::new(&connection).await.ok()
+}
+
+async fn handle_click(token: String) {
+    match try_show_list(token.clone()).await {
         ShowListOutcome::Shown => {}
-        ShowListOutcome::NotRunning => spawn_app(),
+        ShowListOutcome::NotRunning => spawn_app_with_token(&token),
         ShowListOutcome::Failed(msg) => {
             tracing::warn!("ShowList failed: {msg}");
         }
@@ -131,12 +254,137 @@ async fn handle_click() {
 
 pub struct FleckApplet {
     core: Core,
+    /// The right-click menu's window, while it is open.
+    popup: Option<cosmic::iced::window::Id>,
+    /// The notes the menu lists, as of the right-click that opened it.
+    notes: Vec<(String, String, bool)>,
+    /// Whether that right-click found any note on screen, which is what tells
+    /// the menu to offer Hide rather than Show.
+    anything_visible: bool,
+    /// How the applet asks the compositor for an activation token. A click
+    /// without one cannot bring Fleck's window forward; Wayland only lets a
+    /// window take focus when something that already has it says so.
+    tokens: Option<cosmic::cctk::sctk::reexports::calloop::channel::Sender<TokenRequest>>,
 }
 
 #[derive(Clone, Debug)]
 pub enum Message {
     Clicked,
     ClickHandled,
+    /// The compositor's answer about activation tokens: the channel to ask on,
+    /// or a token that was asked for.
+    Token(TokenUpdate),
+    /// The icon was right-clicked: fetch the notes, then open the menu.
+    MenuRequested,
+    /// The notes came back, so the menu has something to list.
+    MenuNotes(Vec<(String, String, bool)>),
+    /// A menu item that doesn't name a note.
+    Menu(MenuAction),
+    /// A note picked from the menu, by uuid.
+    MenuNote(String),
+    /// The menu's window was closed - by picking an item, or by clicking away.
+    PopupClosed(cosmic::iced::window::Id),
+}
+
+impl FleckApplet {
+    /// Opens the right-click menu as a popup off the applet's own window.
+    fn open_menu(&mut self) -> Task<Message> {
+        if self.popup.is_some() {
+            return self.close_menu();
+        }
+        cosmic::task::message(cosmic::Action::Surface(
+            cosmic::surface::action::app_popup::<FleckApplet>(
+                |_: &FleckApplet| cosmic::surface::action::LiveSettings::default(),
+                move |state: &mut FleckApplet| {
+                    let id = cosmic::iced::window::Id::unique();
+                    state.popup = Some(id);
+                    // A size, not the applet's default: left to itself a panel
+                    // popup takes a width that makes a short menu a banner.
+                    state.core.applet.get_popup_settings(
+                        state.core.main_window_id().unwrap_or(id),
+                        id,
+                        Some((MENU_WIDTH, MENU_HEIGHT)),
+                        None,
+                        None,
+                    )
+                },
+                Some(Box::new(|state: &FleckApplet| {
+                    Element::from(state.core.applet.popup_container(state.menu()))
+                        .map(cosmic::Action::App)
+                })),
+            ),
+        ))
+    }
+
+    /// Closes the menu, if it is open. Every item closes it on the way out.
+    fn close_menu(&mut self) -> Task<Message> {
+        match self.popup.take() {
+            Some(id) => cosmic::task::message(cosmic::Action::Surface(
+                cosmic::surface::action::destroy_popup(id),
+            )),
+            None => Task::none(),
+        }
+    }
+
+    /// What the right-click menu holds: a new note, showing or hiding every
+    /// note at once, each note by name, and Quit.
+    fn menu(&self) -> Element<'_, Message> {
+        // One line per item, cut with an ellipsis: a note's name is its first
+        // line of text, which can be a whole sentence, and a wrapped name
+        // spilled out of the highlight behind it.
+        let item = |label: String, message: Message| {
+            cosmic::widget::button::custom(
+                cosmic::widget::text::body(label)
+                    .width(cosmic::iced::Length::Fill)
+                    .ellipsize(cosmic::iced::advanced::text::Ellipsize::End(
+                        cosmic::iced::advanced::text::EllipsizeHeightLimit::Lines(1),
+                    )),
+            )
+            .width(cosmic::iced::Length::Fill)
+            .padding([MENU_ITEM_PADDING_Y, MENU_ITEM_PADDING_X])
+            .class(cosmic::theme::Button::MenuItem)
+            .on_press(message)
+        };
+
+        let mut menu = cosmic::widget::Column::with_capacity(6 + self.notes.len())
+            // Fleck's window is a left-click away, but the menu offers it too:
+            // the one place that lists everything the applet can do.
+            .push(item(crate::fl!("applet-open"), Message::Clicked))
+            .push(cosmic::widget::divider::horizontal::default())
+            .push(item(
+                crate::fl!("add-note"),
+                Message::Menu(MenuAction::NewNote),
+            ))
+            .push(item(
+                if self.anything_visible {
+                    crate::fl!("applet-hide-notes")
+                } else {
+                    crate::fl!("applet-show-notes")
+                },
+                Message::Menu(MenuAction::ToggleAll),
+            ));
+
+        if !self.notes.is_empty() {
+            menu = menu.push(cosmic::widget::divider::horizontal::default());
+            for (uuid, name, _) in &self.notes {
+                menu = menu.push(item(name.clone(), Message::MenuNote(uuid.clone())));
+            }
+        }
+
+        let menu = menu
+            .push(cosmic::widget::divider::horizontal::default())
+            .push(item(
+                crate::fl!("applet-quit"),
+                Message::Menu(MenuAction::Quit),
+            ));
+        // A fixed width, not the popup's: the surface size is a suggestion the
+        // content can argue with, and a long note name argued it wide.
+        cosmic::widget::container(menu)
+            .width(cosmic::iced::Length::Fixed(f32::from(
+                u16::try_from(MENU_WIDTH).unwrap_or(u16::MAX),
+            )))
+            .into()
+    }
 }
 
 impl cosmic::Application for FleckApplet {
@@ -154,7 +402,20 @@ impl cosmic::Application for FleckApplet {
     }
 
     fn init(core: Core, _flags: Self::Flags) -> (Self, Task<Message>) {
-        (Self { core }, Task::none())
+        (
+            Self {
+                core,
+                popup: None,
+                notes: Vec::new(),
+                anything_visible: false,
+                tokens: None,
+            },
+            Task::none(),
+        )
+    }
+
+    fn on_close_requested(&self, id: cosmic::iced::window::Id) -> Option<Message> {
+        Some(Message::PopupClosed(id))
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -163,19 +424,96 @@ impl cosmic::Application for FleckApplet {
             // the same tokio-backed one the app uses - zbus's `tokio`
             // feature needs a tokio reactor present) so a wedged Fleck blocks
             // only this task, never the UI thread.
-            Message::Clicked => Task::perform(handle_click(), |()| {
-                cosmic::Action::App(Message::ClickHandled)
-            }),
+            // Ask for a token first and act on the answer: a click that goes
+            // straight to D-Bus cannot raise a window that is already open.
+            Message::Clicked => {
+                let close = self.close_menu();
+                if let Some(tokens) = self.tokens.as_ref() {
+                    let _ = tokens.send(TokenRequest {
+                        app_id: APP_ID.to_string(),
+                        exec: String::new(),
+                    });
+                    close
+                } else {
+                    // No compositor to ask (or it has not answered yet): the
+                    // click still works, it just cannot raise anything.
+                    Task::batch([
+                        close,
+                        Task::perform(handle_click(String::new()), |()| {
+                            cosmic::Action::App(Message::ClickHandled)
+                        }),
+                    ])
+                }
+            }
+            Message::Token(update) => match update {
+                TokenUpdate::Init(tokens) => {
+                    self.tokens = Some(tokens);
+                    Task::none()
+                }
+                TokenUpdate::Finished => {
+                    self.tokens = None;
+                    Task::none()
+                }
+                TokenUpdate::ActivationToken { token, .. } => {
+                    Task::perform(handle_click(token.unwrap_or_default()), |()| {
+                        cosmic::Action::App(Message::ClickHandled)
+                    })
+                }
+            },
             Message::ClickHandled => Task::none(),
+            // The notes are fetched before the menu opens rather than while it
+            // is up: a menu that appears and then rearranges itself under the
+            // pointer is worse than one that appears a moment later.
+            Message::MenuRequested => Task::perform(list_notes(), |notes| {
+                cosmic::Action::App(Message::MenuNotes(notes))
+            }),
+            Message::MenuNotes(notes) => {
+                self.anything_visible = notes.iter().any(|(_, _, visible)| *visible);
+                self.notes = notes;
+                self.open_menu()
+            }
+            Message::Menu(action) => {
+                let close = self.close_menu();
+                Task::batch([
+                    close,
+                    Task::perform(handle_menu(action, None), |()| {
+                        cosmic::Action::App(Message::ClickHandled)
+                    }),
+                ])
+            }
+            Message::MenuNote(uuid) => {
+                let close = self.close_menu();
+                Task::batch([
+                    close,
+                    Task::perform(handle_show_note(uuid), |()| {
+                        cosmic::Action::App(Message::ClickHandled)
+                    }),
+                ])
+            }
+            Message::PopupClosed(id) => {
+                if self.popup == Some(id) {
+                    self.popup = None;
+                }
+                Task::none()
+            }
         }
     }
 
     fn view(&self) -> Element<'_, Message> {
-        self.core
+        let button = self
+            .core
             .applet
             .icon_button_from_handle(icons::mark())
-            .on_press(Message::Clicked)
+            .on_press(Message::Clicked);
+        // Left-click goes straight to Fleck's window - the thing the icon is
+        // for - and right-click opens the menu of everything else.
+        cosmic::widget::mouse_area(button)
+            .on_right_press(Message::MenuRequested)
             .into()
+    }
+
+    fn subscription(&self) -> cosmic::iced::Subscription<Message> {
+        activation_token_subscription(0).map(Message::Token)
     }
 
     fn style(&self) -> Option<cosmic::iced::theme::Style> {

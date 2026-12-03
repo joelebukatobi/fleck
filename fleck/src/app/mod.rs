@@ -1025,8 +1025,21 @@ impl Fleck {
                 let _ = reply.send(visible);
                 task
             }
-            dbus::Request::ShowList(reply) => {
+            dbus::Request::ShowList(token, reply) => {
                 let task = self.show_list();
+                // With a token, the window can actually come forward: Wayland
+                // refuses a bare focus request, so `gain_focus` alone leaves
+                // the list wherever it was in the stack.
+                let task = if token.is_empty() {
+                    task
+                } else {
+                    Task::batch([
+                        task,
+                        cosmic::task::message(cosmic::Action::Cosmic(
+                            cosmic::app::Action::Activate(token),
+                        )),
+                    ])
+                };
                 let _ = reply.send(());
                 task
             }
