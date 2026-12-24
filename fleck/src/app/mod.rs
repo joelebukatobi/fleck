@@ -7,7 +7,7 @@ mod images;
 mod list;
 mod note;
 mod reminders;
-mod style;
+pub(crate) mod style;
 mod theme;
 
 use cosmic::app::{Core, Task};

@@ -453,11 +453,11 @@ pub(super) fn text_button_class() -> cosmic::theme::Button {
 }
 
 /// Corner radius of a note menu item's hover and pressed background.
-pub(super) const MENU_ITEM_RADIUS: f32 = 4.0;
+pub(crate) const MENU_ITEM_RADIUS: f32 = 4.0;
 
 /// COSMIC's menu-item style, with `MENU_ITEM_RADIUS` corners on its hover and
 /// pressed background.
-pub(super) fn menu_item_button_class() -> cosmic::theme::Button {
+pub(crate) fn menu_item_button_class() -> cosmic::theme::Button {
     fn rounded(mut style: cosmic::widget::button::Style) -> cosmic::widget::button::Style {
         style.border_radius = MENU_ITEM_RADIUS.into();
         style

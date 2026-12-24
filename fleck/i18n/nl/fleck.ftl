@@ -131,3 +131,10 @@ applet-show-notes = Notities tonen
 applet-hide-notes = Notities verbergen
 applet-quit = Afsluiten
 applet-open = Fleck openen
+
+# The switch under the reminders list.
+autostart = Fleck starten bij aanmelden
+autostart-title = Herinneringen
+close = Sluiten
+image-expand = Vergroten
+image-shrink = Sluiten

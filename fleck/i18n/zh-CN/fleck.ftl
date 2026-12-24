@@ -101,3 +101,10 @@ applet-show-notes = 显示便签
 applet-hide-notes = 隐藏便签
 applet-quit = 退出
 applet-open = 打开 Fleck
+
+# The switch under the reminders list.
+autostart = 登录时启动 Fleck
+autostart-title = 提醒
+close = 关闭
+image-expand = 放大
+image-shrink = 关闭

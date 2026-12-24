@@ -40,15 +40,26 @@ const CLICK_TIMEOUT: Duration = Duration::from_secs(3);
     default_path = "/io/github/joelebukatobi/Fleck",
     interface = "io.github.joelebukatobi.Fleck"
 )]
+/// Every call is `no_autostart`. Fleck ships a D-Bus service file so the
+/// session can start it on demand, which means an ordinary call *launches*
+/// Fleck - so merely asking which notes exist, to fill the menu, opened
+/// Fleck's window and stole the focus the menu had just taken. The applet
+/// starts Fleck itself, deliberately, when an action needs it.
 trait Fleck {
+    #[zbus(no_autostart)]
     fn show_list(&self, activation_token: &str) -> zbus::Result<()>;
     /// Each note's uuid, its name, and whether it is on screen.
+    #[zbus(no_autostart)]
     fn list_notes(&self) -> zbus::Result<Vec<(String, String, bool)>>;
+    #[zbus(no_autostart)]
     fn show_note(&self, uuid: &str) -> zbus::Result<bool>;
+    #[zbus(no_autostart)]
     fn new_note(&self) -> zbus::Result<String>;
     /// Shows every note, or hides every note - whichever the running Fleck
     /// decides from what is currently visible.
+    #[zbus(no_autostart)]
     fn toggle_all(&self) -> zbus::Result<bool>;
+    #[zbus(no_autostart)]
     fn quit(&self) -> zbus::Result<()>;
 }
 
@@ -196,11 +207,15 @@ async fn handle_show_note(uuid: String) {
     }
 }
 
-/// How wide the right-click menu is. Wide enough for a note's name to be
-/// worth reading, narrow enough not to sprawl across the panel.
-const MENU_WIDTH: u32 = 220;
+/// Room around the items, so the rounded highlight sits inside the popup's
+/// own edge rather than against it.
+const MENU_PADDING: u16 = 4;
+/// The width libcosmic gives every applet popup. Fleck's menu is that wide
+/// too: a narrower one left the panel's own frame showing around it, and
+/// every other applet on the panel is this width.
+const POPUP_WIDTH: u32 = 360;
 /// How tall it may grow: four fixed items plus `MENU_NOTES` named ones.
-const MENU_HEIGHT: u32 = 360;
+const MENU_HEIGHT: u16 = 360;
 
 /// Space above and below an item's label, so the highlight behind it is a band
 /// rather than a hug.
@@ -303,7 +318,7 @@ impl FleckApplet {
                     state.core.applet.get_popup_settings(
                         state.core.main_window_id().unwrap_or(id),
                         id,
-                        Some((MENU_WIDTH, MENU_HEIGHT)),
+                        Some((POPUP_WIDTH, u32::from(MENU_HEIGHT))),
                         None,
                         None,
                     )
@@ -342,7 +357,9 @@ impl FleckApplet {
             )
             .width(cosmic::iced::Length::Fill)
             .padding([MENU_ITEM_PADDING_Y, MENU_ITEM_PADDING_X])
-            .class(cosmic::theme::Button::MenuItem)
+            // The note menu's item style: a rounded highlight, rather than the
+            // square-cornered one `Button::MenuItem` paints by itself.
+            .class(crate::app::style::menu_item_button_class())
             .on_press(message)
         };
 
@@ -379,10 +396,11 @@ impl FleckApplet {
             ));
         // A fixed width, not the popup's: the surface size is a suggestion the
         // content can argue with, and a long note name argued it wide.
+        // The popup is the width every applet's popup is; the menu fills it,
+        // with a little room so the rounded highlight never touches an edge.
         cosmic::widget::container(menu)
-            .width(cosmic::iced::Length::Fixed(f32::from(
-                u16::try_from(MENU_WIDTH).unwrap_or(u16::MAX),
-            )))
+            .padding(MENU_PADDING)
+            .width(cosmic::iced::Length::Fill)
             .into()
     }
 }
@@ -507,8 +525,13 @@ impl cosmic::Application for FleckApplet {
             .on_press(Message::Clicked);
         // Left-click goes straight to Fleck's window - the thing the icon is
         // for - and right-click opens the menu of everything else.
+        //
+        // On release, not on press: a menu opened while the button is still
+        // down catches the release that follows, which lands on whatever item
+        // the pointer happens to be over - the first one - so a right-click
+        // flickered and then opened Fleck.
         cosmic::widget::mouse_area(button)
-            .on_right_press(Message::MenuRequested)
+            .on_right_release(Message::MenuRequested)
             .into()
     }
 

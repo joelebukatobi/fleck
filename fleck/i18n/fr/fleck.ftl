@@ -131,3 +131,10 @@ applet-show-notes = Afficher les notes
 applet-hide-notes = Masquer les notes
 applet-quit = Quitter
 applet-open = Ouvrir Fleck
+
+# The switch under the reminders list.
+autostart = Lancer Fleck à l'ouverture de session
+autostart-title = Rappels
+close = Fermer
+image-expand = Agrandir
+image-shrink = Fermer

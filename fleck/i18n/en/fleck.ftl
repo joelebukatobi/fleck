@@ -131,3 +131,10 @@ applet-show-notes = Show notes
 applet-hide-notes = Hide notes
 applet-quit = Quit
 applet-open = Open Fleck
+
+# The switch under the reminders list.
+autostart = Start Fleck at login
+autostart-title = Reminders
+close = Close
+image-expand = Expand
+image-shrink = Close

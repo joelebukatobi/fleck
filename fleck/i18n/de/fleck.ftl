@@ -131,3 +131,10 @@ applet-show-notes = Notizen zeigen
 applet-hide-notes = Notizen ausblenden
 applet-quit = Beenden
 applet-open = Fleck öffnen
+
+# The switch under the reminders list.
+autostart = Fleck beim Anmelden starten
+autostart-title = Erinnerungen
+close = Schließen
+image-expand = Vergrößern
+image-shrink = Schließen
