@@ -12,7 +12,6 @@ bin-src := cargo-target-dir / 'release' / name
 bin-dst := base-dir / 'bin' / name
 desktop-dst := base-dir / 'share' / 'applications' / appid + '.desktop'
 applet-desktop-dst := base-dir / 'share' / 'applications' / appletid + '.desktop'
-autostart-dst := base-dir / 'share' / 'applications' / appid + '-autostart.desktop'
 metainfo-dst := base-dir / 'share' / 'metainfo' / appid + '.metainfo.xml'
 dbus-dst := base-dir / 'share' / 'dbus-1' / 'services' / appid + '.service'
 icon-dst := base-dir / 'share' / 'icons' / 'hicolor' / 'scalable' / 'apps' / appid + '.svg'
@@ -63,14 +62,13 @@ install:
     install -Dm0755 {{bin-src}} {{bin-dst}}
     install -Dm0644 data/{{appid}}.desktop {{desktop-dst}}
     install -Dm0644 data/{{appletid}}.desktop {{applet-desktop-dst}}
-    install -Dm0644 data/{{appid}}-autostart.desktop {{autostart-dst}}
     install -Dm0644 data/{{appid}}.metainfo.xml {{metainfo-dst}}
     install -Dm0644 data/{{appid}}.service {{dbus-dst}}
     install -Dm0644 data/icons/fleck/io.github.joelebukatobi.Fleck.svg {{icon-dst}}
     install -Dm0644 data/icons/fleck/io.github.joelebukatobi.Fleck-symbolic.svg {{applet-icon-dst}}
 
 uninstall:
-    rm -f {{bin-dst}} {{desktop-dst}} {{applet-desktop-dst}} {{autostart-dst}} \
+    rm -f {{bin-dst}} {{desktop-dst}} {{applet-desktop-dst}} \
         {{metainfo-dst}} {{dbus-dst}} {{icon-dst}} {{applet-icon-dst}}
 
 # Install for this user only: no root, and reminders start with the session.
@@ -81,7 +79,6 @@ install-user: build-release
     install -Dm0644 data/{{appid}}.metainfo.xml {{user-share}}/metainfo/{{appid}}.metainfo.xml
     install -Dm0644 data/icons/fleck/io.github.joelebukatobi.Fleck.svg {{user-share}}/icons/hicolor/scalable/apps/{{appid}}.svg
     install -Dm0644 data/icons/fleck/io.github.joelebukatobi.Fleck-symbolic.svg {{user-share}}/icons/hicolor/scalable/apps/{{appletid}}-symbolic.svg
-    install -Dm0644 data/{{appid}}-autostart.desktop {{user-config}}/autostart/{{appid}}-autostart.desktop
     sed "s|^Exec=.*|Exec={{user-bin-dst}}|" data/{{appid}}.service \
         > {{user-share}}/dbus-1/services/{{appid}}.service
     @echo "Installed. Add the panel icon in COSMIC Settings: Desktop, Panel, Configure panel applets."
@@ -95,6 +92,9 @@ uninstall-user:
         {{user-share}}/icons/hicolor/scalable/apps/{{appletid}}-symbolic.svg \
         {{user-share}}/dbus-1/services/{{appid}}.service \
         {{user-config}}/autostart/{{appid}}-autostart.desktop
+# Installing does not write that autostart entry - Fleck writes it itself when
+# you ask for reminders while it is closed - but uninstalling still clears it,
+# since by then it is Fleck's leftover either way.
 
 # Build the apt repository locally, the way the release workflow builds the one
 # `gh-pages` serves, and let apt read it back. Signs with whatever key gpg picks
@@ -132,12 +132,6 @@ deb: build-release
     just rootdir="${stage}" prefix=/usr install
     # Debian expects stripped binaries; the debug symbols are most of the size.
     strip --strip-unneeded "${stage}/usr/bin/{{name}}"
-    # A system install puts the autostart entry where nothing reads it; in a
-    # package it belongs in xdg's own directory, so reminders fire after login
-    # without anyone having to copy a file.
-    rm -f "${stage}/usr/share/applications/{{appid}}-autostart.desktop"
-    install -Dm0644 data/{{appid}}-autostart.desktop \
-        "${stage}/etc/xdg/autostart/{{appid}}-autostart.desktop"
     mkdir -p "${stage}/DEBIAN"
     # Depends covers what `ldd` finds; Wayland, Vulkan and the fonts are opened
     # at runtime by libcosmic and come with every COSMIC desktop. The recorders
@@ -194,7 +188,7 @@ flatpak-sources generator='flatpak-cargo-generator.py' python='.venv/bin/python'
     {{python}} {{generator}} Cargo.lock -o flatpak/cargo-sources.json
 
 # A development install: everything a user's install has - desktop entries, the
-# D-Bus service, icons, autostart - except that the binary on PATH is a symlink
+# D-Bus service and icons - except that the binary on PATH is a symlink
 # to this checkout's release build. `cargo build --release` is then the whole
 # edit-run loop, with no copying, and the panel, the app library and D-Bus
 # activation all run exactly what you just built.

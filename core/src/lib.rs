@@ -1,3 +1,4 @@
+pub mod autostart;
 pub mod geometry;
 pub mod migrate;
 pub mod note;

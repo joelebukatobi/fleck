@@ -93,11 +93,11 @@ sed "s|^Exec=.*|Exec=$HOME/.local/bin/fleck|" data/io.github.joelebukatobi.Fleck
   > ~/.local/share/dbus-1/services/io.github.joelebukatobi.Fleck.service
 ```
 
-For reminders to fire while Fleck is closed, also install the autostart entry:
-
-```bash
-install -Dm644 data/io.github.joelebukatobi.Fleck-autostart.desktop ~/.config/autostart/
-```
+Installing writes no autostart entry. For reminders to fire while Fleck is closed
+something has to be running, so Fleck writes
+`~/.config/autostart/io.github.joelebukatobi.Fleck-autostart.desktop` itself when you
+ask it to — see **Start Fleck at login** in Reminders. Nobody gains a login process by
+installing a notes app.
 
 The D-Bus service line lets the session start Fleck on demand: with it in place, `fleck --new-note`
 and the panel icon work even when Fleck isn't running. The AppStream file is what software
