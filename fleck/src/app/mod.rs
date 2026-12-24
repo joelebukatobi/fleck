@@ -85,14 +85,20 @@ pub struct Flags {
     pub background: bool,
     /// `$XDG_DATA_HOME/fleck`: where the speech model is kept.
     pub data_dir: PathBuf,
+    /// `$XDG_CONFIG_HOME`: where the autostart entry goes, when asked for.
+    pub config_home: PathBuf,
+    /// The activation token Fleck was started with, if the panel started it:
+    /// what lets its first window come up in front rather than behind.
+    pub activation_token: Option<String>,
     pub dbus_connection: zbus::Connection,
     pub dbus_rx: mpsc::Receiver<dbus::Request>,
 }
 
 /// The window title for a note: its explicit name, or its first non-empty
-/// body line, or a sensible fallback for a note with no content yet.
+/// body line, or a sensible fallback for a note with no content yet - cut to
+/// a few words, since an unnamed note is titled by a line of its own text.
 fn window_title(note: &Note) -> String {
-    fleck_core::display_name(note).to_string()
+    fleck_core::short_name(fleck_core::display_name(note))
 }
 
 /// Whether a window's title needs to be re-sent to the compositor: only
@@ -194,20 +200,16 @@ pub enum Message {
     NoteScrollHover(window::Id, bool),
     /// The settings button at the top-left of a note window.
     NoteMenuToggle(window::Id),
-    /// A stub in a note's left strip was clicked: show that note in this
+    /// A card in a note's switcher was clicked: show that note in this
     /// window, in place of the one it is showing.
     NoteRoute(window::Id, Uuid),
-    /// The mouse moved onto (or off) a stub in a note's left strip, which is
-    /// what slides its panel out.
-    NoteStubHover(window::Id, Option<Uuid>),
-    /// The mouse moved onto (or off) the strip as a whole, which is what wakes
-    /// the bars into named stubs.
-    NoteStripHover(window::Id, bool),
-    /// A note's strip was scrolled: how far along it now sits.
-    NoteStripScrolled(window::Id, f32),
-    /// The wheel turned over a note's strip. The strip runs across the note, so
-    /// a plain wheel scrolls it sideways rather than doing nothing.
-    NoteStripWheel(window::Id, f32),
+    /// The button in a note's corner: show the other notes, or put them away.
+    NoteSwitcherToggle(window::Id),
+    /// How far along the switcher's cards have been scrolled.
+    NoteSwitcherScrolled(window::Id, f32),
+    /// The wheel turned over the switcher. The cards run across the note, so a
+    /// plain wheel moves them sideways rather than doing nothing.
+    NoteSwitcherWheel(window::Id, f32),
     /// A click outside an open note menu.
     NoteMenuClose(window::Id),
     /// "Edit name" in a note's menu: open the rename dialog.
@@ -252,6 +254,12 @@ pub enum Message {
     ReminderDelete(Uuid),
     /// "Clear finished" under the reminders list.
     ReminderClearDone,
+    /// The "Start Fleck at login" setting.
+    AutostartToggled(bool),
+    /// Settings, picked from the dropdown.
+    SettingsOpen,
+    /// Settings, closed.
+    SettingsClose,
     /// Time to look for reminders that have come due.
     ReminderTick,
     /// Nothing to do: a background task finished.
@@ -285,6 +293,15 @@ pub enum Message {
     /// A click on a thumbnail: put the cursor on that image's line and open
     /// the image full size.
     NoteImageClicked(window::Id, usize, String),
+    /// The maximise button on an image: fill the screen with it.
+    NoteImageExpand(window::Id),
+    /// Back from a full-screen image to the dialog.
+    NoteImageShrink(window::Id),
+    /// The picture's window exists now, so it can be made full-screen.
+    NoteImageOpened(window::Id),
+    /// The chevrons either side of a full-screen image: the next image in the
+    /// note, or the one before.
+    NoteImageStep(window::Id, bool),
     /// Files dropped on a note window: the images among them are added.
     NoteFilesDropped(window::Id, Vec<PathBuf>),
     /// Escape in a note window: close whatever is open over it.
@@ -503,6 +520,28 @@ pub struct Fleck {
     /// The note window waiting on the speech model to arrive. Dictation needs a
     /// 142 MB model, and the first press of a microphone fetches it.
     fetching_model: Option<window::Id>,
+    /// `$XDG_CONFIG_HOME`, for the autostart entry.
+    config_home: PathBuf,
+    /// The note window whose switcher is open: the row of other notes that
+    /// the button in the corner raises.
+    note_switcher: Option<window::Id>,
+    /// How far each note's switcher has been scrolled, which is what curves
+    /// the cards: a card's lift depends on how near the window's middle it is.
+    switcher_offset: HashMap<window::Id, f32>,
+    /// An activation token the panel handed over for a list window that was
+    /// still being opened: Wayland can only raise a window that exists.
+    pending_activation: Option<String>,
+    /// Whether the settings dialog is up.
+    settings_open: bool,
+    /// The window showing an image on its own, if one is open: the viewer's
+    /// window, the note window it came from, and which image it holds. A
+    /// window of its own rather than the note's window going fullscreen - the
+    /// note should stay the size you left it.
+    image_window: Option<(window::Id, window::Id, String)>,
+    /// Whether Fleck starts with the session, which is what makes a reminder
+    /// fire while Fleck is closed. Read at startup from whether the entry is
+    /// there, so it follows the file rather than a setting of its own.
+    autostart: bool,
     /// The notes that were on screen when they were last put away together,
     /// so showing them again brings back those rather than every note Fleck
     /// has - see `toggle_all`.
@@ -512,16 +551,6 @@ pub struct Fleck {
     /// dialog on the list: Wayland will not let Fleck raise the list over the
     /// note the user is looking at, so the form goes to them.
     reminder_window: Option<window::Id>,
-    /// The stub the mouse is over in a note's left strip, if any: the window
-    /// the strip belongs to, and the note the stub is for.
-    stub_hovered: Option<(window::Id, Uuid)>,
-    /// The note window whose left strip the mouse is over. At rest the strip is
-    /// a row of coloured bars; this is what wakes it into titled stubs.
-    strip_hovered: Option<window::Id>,
-    /// How far each note window's strip has been scrolled, so the diagonal can
-    /// stay on the stubs at the top and bottom of what is actually on screen
-    /// rather than on the first and last note of all.
-    strip_offset: HashMap<window::Id, f32>,
     /// The last few seconds of the dictation in progress, in words.
     voice_preview: String,
     /// Whether a preview is already being worked out, so the ticks don't pile
@@ -669,6 +698,24 @@ impl Fleck {
         self.set_window_title(title, id)
     }
 
+    /// Starts Fleck with the session, or stops it, and remembers which.
+    ///
+    /// The entry names this executable rather than `fleck`: an install whose
+    /// binary is not on the session's PATH would otherwise write an autostart
+    /// entry that quietly does nothing at login.
+    fn set_autostart(&mut self, on: bool) {
+        let exec = std::env::current_exe().map_or_else(
+            |_| "fleck".to_string(),
+            |path| path.to_string_lossy().into_owned(),
+        );
+        match fleck_core::autostart::set(&self.config_home, &exec, on) {
+            Ok(()) => self.autostart = on,
+            Err(error) => {
+                tracing::error!(%error, on, "couldn't change whether Fleck starts at login");
+            }
+        }
+    }
+
     /// Shows `uuid` in the window that is currently showing another note -
     /// what a click on a stub in the left strip does.
     ///
@@ -686,7 +733,9 @@ impl Fleck {
             return Task::none();
         }
         self.note_menu = None;
-        self.stub_hovered = None;
+        // The cards have done their job; the window is showing what was
+        // picked, so the wash over it goes too.
+        self.note_switcher.take_if(|window| *window == id);
         let flush = if self.dirty.contains_key(&leaving) {
             self.flush(&[leaving])
         } else {
@@ -990,7 +1039,7 @@ impl Fleck {
                         let uuid = note.frontmatter.uuid;
                         (
                             uuid.to_string(),
-                            fleck_core::display_name(note).to_string(),
+                            fleck_core::short_name(fleck_core::display_name(note)),
                             self.is_visible(uuid),
                         )
                     })
@@ -1026,22 +1075,29 @@ impl Fleck {
                 task
             }
             dbus::Request::ShowList(token, reply) => {
+                let existing = self.list_window;
                 let task = self.show_list();
-                // With a token, the window can actually come forward: Wayland
+                let _ = reply.send(());
+                if token.is_empty() {
+                    return task;
+                }
+                // With a token the window can actually come forward: Wayland
                 // refuses a bare focus request, so `gain_focus` alone leaves
                 // the list wherever it was in the stack.
-                let task = if token.is_empty() {
-                    task
-                } else {
-                    Task::batch([
-                        task,
-                        cosmic::task::message(cosmic::Action::Cosmic(
-                            cosmic::app::Action::Activate(token),
-                        )),
-                    ])
-                };
-                let _ = reply.send(());
-                task
+                //
+                // A window that is only now being opened cannot be activated
+                // yet - there is nothing to raise - so the token waits for it
+                // to report itself open (see `Message::NoteOpened`).
+                if existing.is_none() {
+                    self.pending_activation = Some(token);
+                    return task;
+                }
+                Task::batch([
+                    task,
+                    cosmic::task::message(cosmic::Action::Cosmic(cosmic::app::Action::Activate(
+                        token,
+                    ))),
+                ])
             }
             dbus::Request::Quit => self.exit_app(),
         }
@@ -1376,6 +1432,8 @@ impl cosmic::Application for Fleck {
             reminders_path,
             background,
             data_dir,
+            config_home,
+            activation_token,
             dbus_connection,
             dbus_rx,
         } = flags;
@@ -1421,6 +1479,13 @@ impl cosmic::Application for Fleck {
             state_path,
             reminders: fleck_core::Reminders::load(&reminders_path),
             reminders_path,
+            note_switcher: None,
+            switcher_offset: HashMap::new(),
+            pending_activation: activation_token,
+            settings_open: false,
+            image_window: None,
+            autostart: fleck_core::autostart::enabled(&config_home),
+            config_home,
             list_view: ListView::default(),
             reminder_form: None,
             reminder_description: text_editor::Content::new(),
@@ -1431,9 +1496,6 @@ impl cosmic::Application for Fleck {
             fetching_model: None,
             stashed: Vec::new(),
             reminder_window: None,
-            stub_hovered: None,
-            strip_hovered: None,
-            strip_offset: HashMap::new(),
             voice_preview: String::new(),
             previewing: false,
             window_state_dirty: false,
@@ -1543,6 +1605,14 @@ impl cosmic::Application for Fleck {
                 Task::none()
             }
             Message::NoteOpened(id) => {
+                // The window the panel asked for is up: now it can be raised.
+                // Whichever opens first takes the token - at startup that may
+                // be a restored note rather than the list.
+                if let Some(token) = self.pending_activation.take() {
+                    return cosmic::task::message(cosmic::Action::Cosmic(
+                        cosmic::app::Action::Activate(token),
+                    ));
+                }
                 if let Some(window) = self.windows.get(&id) {
                     let focus = widget::text_input::focus(window.input_id.clone());
                     // COSMIC's frosted glass: libcosmic only blurs the main
@@ -1558,6 +1628,16 @@ impl cosmic::Application for Fleck {
                 }
             }
             Message::NoteClosed(id) => {
+                // The picture viewer is a window of Fleck's that holds no
+                // note, so none of the note bookkeeping below applies to it -
+                // and it must never count towards "nothing is open, so quit".
+                if self
+                    .image_window
+                    .take_if(|(viewer, ..)| *viewer == id)
+                    .is_some()
+                {
+                    return Task::none();
+                }
                 if self.note_menu == Some(id) {
                     self.note_menu = None;
                 }
@@ -1623,6 +1703,10 @@ impl cosmic::Application for Fleck {
                 }
             }
             Message::CloseRequested(id) => {
+                if matches!(self.image_window, Some((viewer, ..)) if viewer == id) {
+                    self.image_window = None;
+                    return window::close(id);
+                }
                 if let Some(uuid) = self.windows.get(&id).map(|w| w.uuid) {
                     let disposable = self.notes.get(&uuid).is_some_and(is_disposable);
                     if disposable {
@@ -1720,14 +1804,9 @@ impl cosmic::Application for Fleck {
                 };
                 Task::none()
             }
-            // A click in the note puts the strip away as well as the menu.
+            // A click in the note puts the switcher away as well as the menu.
             Message::NoteMenuClose(id) => {
-                if self.strip_hovered == Some(id) {
-                    self.strip_hovered = None;
-                }
-                if matches!(self.stub_hovered, Some((window, _)) if window == id) {
-                    self.stub_hovered = None;
-                }
+                self.note_switcher.take_if(|window| *window == id);
                 if self.note_menu == Some(id) {
                     self.note_menu = None;
                 }
@@ -1849,9 +1928,16 @@ impl cosmic::Application for Fleck {
                 Task::none()
             }
             Message::ReminderSave => {
+                let first = self.reminders.sorted().is_empty();
                 if let Some(reminder) = self.reminder_form.take().and_then(|form| form.build()) {
                     self.reminders.insert(reminder);
                     self.save_reminders();
+                    // A reminder cannot fire if nothing is running, so the
+                    // first one turns this on. Only the first: someone who
+                    // switched it off meant it.
+                    if first && !self.autostart {
+                        self.set_autostart(true);
+                    }
                 }
                 self.reminder_window = None;
                 Task::none()
@@ -1859,6 +1945,18 @@ impl cosmic::Application for Fleck {
             Message::ReminderCancel => {
                 self.reminder_form = None;
                 self.reminder_window = None;
+                Task::none()
+            }
+            Message::SettingsOpen => {
+                self.settings_open = true;
+                Task::none()
+            }
+            Message::SettingsClose => {
+                self.settings_open = false;
+                Task::none()
+            }
+            Message::AutostartToggled(on) => {
+                self.set_autostart(on);
                 Task::none()
             }
             Message::ReminderClearDone => {
@@ -1953,6 +2051,76 @@ impl cosmic::Application for Fleck {
             }
             Message::NoteImageOpen(id, name) => {
                 self.note_dialog = Some((id, NoteDialog::Image(name)));
+                Task::none()
+            }
+            Message::NoteImageExpand(note) => {
+                let showing = match &self.note_dialog {
+                    Some((window, NoteDialog::Image(name))) if *window == note => name.clone(),
+                    _ => return Task::none(),
+                };
+                // The dialog has served its purpose; the picture is its own
+                // window now.
+                self.note_dialog.take_if(|(window, _)| *window == note);
+                if let Some((viewer, ..)) = self.image_window {
+                    return window::close(viewer);
+                }
+                let (viewer, spawn) = window::open(note_window_settings(Size::new(
+                    DEFAULT_WINDOW_SIZE.0 as f32,
+                    DEFAULT_WINDOW_SIZE.1 as f32,
+                )));
+                self.image_window = Some((viewer, note, showing));
+                // Fullscreen once the window exists, not in the same breath as
+                // asking for it: a mode set before the compositor has made the
+                // window is set on nothing, and the viewer came up the size of
+                // a note.
+                spawn.map(|id| cosmic::Action::App(Message::NoteImageOpened(id)))
+            }
+            Message::NoteImageOpened(viewer) => {
+                window::set_mode(viewer, cosmic::iced::window::Mode::Fullscreen)
+            }
+            Message::NoteImageShrink(viewer) => {
+                self.image_window.take_if(|(window, ..)| *window == viewer);
+                window::close(viewer)
+            }
+            Message::NoteImageStep(id, forward) => {
+                // `id` is the viewer's window when one is open, and the note's
+                // when the picture is still in its dialog.
+                let note = match self.image_window {
+                    Some((viewer, note, _)) if viewer == id => note,
+                    _ => id,
+                };
+                let Some(uuid) = self.windows.get(&note).map(|window| window.uuid) else {
+                    return Task::none();
+                };
+                let Some(note) = self.notes.get(&uuid) else {
+                    return Task::none();
+                };
+                let images: Vec<String> = fleck_core::image_links(&note.body)
+                    .into_iter()
+                    .map(|(_, name)| name)
+                    .collect();
+                if images.is_empty() {
+                    return Task::none();
+                }
+                let showing = match &self.image_window {
+                    Some((viewer, _, name)) if *viewer == id => name.clone(),
+                    _ => match &self.note_dialog {
+                        Some((window, NoteDialog::Image(name))) if *window == id => name.clone(),
+                        _ => return Task::none(),
+                    },
+                };
+                let at = images.iter().position(|name| *name == showing).unwrap_or(0);
+                // Wraps: with a handful of pictures, running off the end and
+                // starting again is less annoying than a dead button.
+                let next = if forward {
+                    (at + 1) % images.len()
+                } else {
+                    (at + images.len() - 1) % images.len()
+                };
+                match &mut self.image_window {
+                    Some((viewer, _, name)) if *viewer == id => name.clone_from(&images[next]),
+                    _ => self.note_dialog = Some((id, NoteDialog::Image(images[next].clone()))),
+                }
                 Task::none()
             }
             Message::NoteImageCopy(id, name) => {
@@ -2070,39 +2238,27 @@ impl cosmic::Application for Fleck {
             Message::NoteWindowDrag(id) => window::drag(id),
             Message::NoteWindowMaximize(id) => window::toggle_maximize(id),
             Message::NoteWindowMinimize(id) => window::minimize(id, true),
-            Message::NoteStripScrolled(id, offset) => {
-                self.strip_offset.insert(id, offset);
+            Message::NoteSwitcherToggle(id) => {
+                if self.note_switcher.take_if(|window| *window == id).is_none() {
+                    self.note_switcher = Some(id);
+                }
                 Task::none()
             }
-            Message::NoteStripWheel(id, delta) => {
-                // iced only turns the wheel sideways when shift is held, and a
-                // strip of tabs is a thing people expect to scroll without it.
-                // The scrollable clamps the far end; zero is this end.
-                let offset = (self.strip_offset.get(&id).copied().unwrap_or(0.0) - delta).max(0.0);
-                self.strip_offset.insert(id, offset);
+            Message::NoteSwitcherScrolled(id, offset) => {
+                self.switcher_offset.insert(id, offset);
+                Task::none()
+            }
+            Message::NoteSwitcherWheel(id, delta) => {
+                let offset =
+                    (self.switcher_offset.get(&id).copied().unwrap_or(0.0) - delta).max(0.0);
+                self.switcher_offset.insert(id, offset);
                 cosmic::iced::widget::scrollable::scroll_to(
-                    note::strip_id(id),
+                    note::switcher_id(id),
                     cosmic::iced::widget::scrollable::AbsoluteOffset {
                         x: Some(offset),
                         y: Some(0.0),
                     },
                 )
-            }
-            Message::NoteStripHover(id, hovered) => {
-                if hovered {
-                    self.strip_hovered = Some(id);
-                } else if self.strip_hovered == Some(id) {
-                    self.strip_hovered = None;
-                    // Leaving the strip takes any open panel with it.
-                    if matches!(self.stub_hovered, Some((window, _)) if window == id) {
-                        self.stub_hovered = None;
-                    }
-                }
-                Task::none()
-            }
-            Message::NoteStubHover(id, uuid) => {
-                self.stub_hovered = uuid.map(|uuid| (id, uuid));
-                Task::none()
             }
             Message::NoteRoute(id, uuid) => self.route_window(id, uuid),
             Message::NoteScrollHover(id, hovered) => {
@@ -2165,7 +2321,13 @@ impl cosmic::Application for Fleck {
     /// Which half of the window is showing: a dropdown on the left of the
     /// header, so switching is one click and the header's width never shifts.
     fn header_start(&self) -> Vec<Element<'_, Message>> {
-        let views = vec![crate::fl!("tab-notes"), crate::fl!("tab-reminders")];
+        // Settings is in the dropdown but is not a view: picking it opens a
+        // dialog and leaves the list showing whatever it was showing.
+        let views = vec![
+            crate::fl!("tab-notes"),
+            crate::fl!("tab-reminders"),
+            crate::fl!("settings"),
+        ];
         let selected = match self.list_view {
             ListView::Notes => 0,
             ListView::Reminders => 1,
@@ -2175,12 +2337,10 @@ impl cosmic::Application for Fleck {
             ListView::Reminders => Message::ReminderAddStart,
         };
         vec![
-            widget::dropdown(views, Some(selected), |index| {
-                Message::ListViewChanged(if index == 0 {
-                    ListView::Notes
-                } else {
-                    ListView::Reminders
-                })
+            widget::dropdown(views, Some(selected), |index| match index {
+                0 => Message::ListViewChanged(ListView::Notes),
+                1 => Message::ListViewChanged(ListView::Reminders),
+                _ => Message::SettingsOpen,
             })
             .into(),
             widget::button::icon(widget::icon::from_name("list-add-symbolic").size(HEADER_ICON))
@@ -2191,7 +2351,13 @@ impl cosmic::Application for Fleck {
     }
 
     fn header_center(&self) -> Vec<Element<'_, Message>> {
-        vec![widget::text::body("Fleck").into()]
+        // `text::heading`, the weight the dropdown's label carries, and
+        // centred in the bar's full height so it sits on the same line as the
+        // dropdown rather than riding above it.
+        vec![widget::container(widget::text::heading("Fleck"))
+            .height(Length::Fill)
+            .align_y(cosmic::iced::alignment::Vertical::Center)
+            .into()]
     }
 
     /// The restore prompt: a modal dialog overlaying (and dimming) the
@@ -2200,6 +2366,9 @@ impl cosmic::Application for Fleck {
     /// it replaces - Reopen opens every candidate and closes the list, No
     /// thanks just dismisses the dialog.
     fn dialog(&self) -> Option<Element<'_, Message>> {
+        if self.settings_open {
+            return Some(self.view_settings());
+        }
         // A form opened from a note's menu belongs to that note's window, not
         // here - see `reminder_window`.
         if let (Some(form), None) = (&self.reminder_form, self.reminder_window) {
@@ -2254,6 +2423,11 @@ impl cosmic::Application for Fleck {
     }
 
     fn view_window(&self, id: window::Id) -> Element<'_, Message> {
+        if let Some((viewer, note, name)) = &self.image_window {
+            if *viewer == id {
+                return self.image_fullscreen(*viewer, *note, name);
+            }
+        }
         if Some(id) == self.list_window {
             return match self.list_view {
                 ListView::Notes => self.view_list(),
@@ -2289,10 +2463,16 @@ mod tests {
             transcribing: None,
             fetching_model: None,
             stashed: Vec::new(),
+            // Tests write no autostart entry: a directory that does not exist
+            // reads as "off", and nothing in them turns it on.
+            config_home: std::env::temp_dir().join(format!("fleck-test-config-{}", Uuid::new_v4())),
+            note_switcher: None,
+            switcher_offset: HashMap::new(),
+            pending_activation: None,
+            settings_open: false,
+            image_window: None,
+            autostart: false,
             reminder_window: None,
-            stub_hovered: None,
-            strip_hovered: None,
-            strip_offset: HashMap::new(),
             voice_preview: String::new(),
             previewing: false,
             window_state_dirty: false,
@@ -2780,6 +2960,35 @@ mod tests {
 
     /// A pick on a note that was deleted between the list rendering and the
     /// click does nothing at all: `show_note` no-ops, and the list stays.
+    /// A reminder cannot fire with nothing running, so the first one turns on
+    /// starting at login - and only the first, so switching it off sticks.
+    #[test]
+    fn the_first_reminder_starts_fleck_at_login() {
+        let tmp = std::env::temp_dir().join(format!("fleck-test-autostart-{}", Uuid::new_v4()));
+        let mut app = make_fleck(Store::new(&tmp));
+        app.config_home = tmp.join("config");
+        app.reminders_path = tmp.join("reminders.toml");
+
+        let _ = app.update(Message::ReminderAddStart);
+        let _ = app.update(Message::ReminderFormText("water the plants".to_string()));
+        let _ = app.update(Message::ReminderSave);
+
+        assert!(app.autostart, "the first reminder turns it on");
+        assert!(fleck_core::autostart::enabled(&app.config_home));
+
+        // Switched off by hand, a second reminder leaves it off.
+        let _ = app.update(Message::AutostartToggled(false));
+        assert!(!app.autostart);
+        let _ = app.update(Message::ReminderAddStart);
+        let _ = app.update(Message::ReminderFormText("call back".to_string()));
+        let _ = app.update(Message::ReminderSave);
+
+        assert!(!app.autostart, "only the first reminder decides");
+        assert!(!fleck_core::autostart::enabled(&app.config_home));
+
+        std::fs::remove_dir_all(&tmp).ok();
+    }
+
     /// Putting the notes away and bringing them back brings back the ones
     /// that were there, not every note in the drawer.
     #[test]

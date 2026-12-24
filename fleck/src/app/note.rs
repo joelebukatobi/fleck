@@ -14,56 +14,56 @@ use uuid::Uuid;
 use super::list::dialog_width;
 use super::style::{
     card_button_class, icon_button_class, menu_item_button_class, note_paper_style,
-    note_title_bar_style, rgb, swatch_style, text_button_class, IconHoverRole,
+    note_title_bar_style, rgb, swatch_style, switcher_card_shadow, switcher_scrim, IconHoverRole,
 };
-use super::theme::AppTheme;
 use super::{images, DictationState, Fleck, Message, NoteDialog, DEFAULT_WINDOW_SIZE};
 use crate::palette::Colour;
 use crate::ruled::RuledLines;
 use crate::undo::EditKind;
 
-/// The strip's scrollable, named per window so the wheel can drive it: the
-/// mouse_area around the strip reports the wheel, and the app scrolls the
-/// strip to the offset it works out (see `Message::NoteStripWheel`).
-pub(super) fn strip_id(window: window::Id) -> cosmic::widget::Id {
-    cosmic::widget::Id::new(format!("fleck-strip-{window:?}"))
+/// Between the maximise and close buttons in a dialog's corner.
+const DIALOG_BUTTON_GAP: u16 = 4;
+
+/// The switcher's scrollable, named per window so the wheel can drive it.
+pub(super) fn switcher_id(window: window::Id) -> cosmic::widget::Id {
+    cosmic::widget::Id::new(format!("fleck-switcher-{window:?}"))
 }
 
-/// How wide a tab is in the strip across the top of a note: enough of a name
-/// to tell one from another, and four of them across a note's default width.
-const STUB_WIDTH: f32 = 110.0;
-/// How tall a tab is once the strip is awake.
-const STUB_HEIGHT_AWAKE: f32 = 28.0;
-/// How tall a tab is at rest, before the mouse has been near it: a bar of the
-/// note's colour and nothing else, so the strip reads as tabs tucked under the
-/// title bar rather than a panel over the note.
-const STUB_REST_HEIGHT: f32 = 6.0;
-/// How tall a tab's panel is when the mouse is on it: the name and the first
-/// lines of the note.
-const STUB_PANEL_HEIGHT: f32 = 76.0;
-/// The gap between the two lines of the panel a hovered stub opens into. The
-/// stubs themselves have no gap: they sit flush, divided by a line each paints
-/// along its own bottom edge (see `stub::Stub`).
-const STUB_PANEL_GAP: u16 = 4;
-/// The hovered stub slides out to this width, showing the note's whole name
-/// and the start of its text, written the usual way round.
-const STUB_PANEL_WIDTH: f32 = 240.0;
-/// Padding inside the panel a hovered stub opens into. A resting stub has
-/// none: its title is painted to fill the whole stub.
-const STUB_PADDING: u16 = 8;
-/// How much of the hovered note's text the panel shows.
-const STUB_PANEL_LINES: usize = 2;
-/// How tall the strip's reach is while it sleeps: a band along the top of the
-/// note, wider than the 6 px bars so the strip is easy to find, but nothing
-/// like the whole note - the mouse has to leave this band for the strip to go
-/// back to sleep.
-const STUB_BAND: f32 = 18.0;
+/// How high a card rides when it is dead centre, against one at the edge.
+const SWITCHER_ARC: f32 = 28.0;
+/// How far one notch of the wheel moves the cards.
+const SWITCHER_WHEEL: f32 = 48.0;
 
-/// How far one notch of the wheel moves the strip.
-const STUB_WHEEL_LINE: f32 = 32.0;
+/// How far a card sits above the baseline, given where its middle is and
+/// where the window's middle is: full lift in the centre, none a window's
+/// half-width away, and a curve between the two.
+fn arc_lift(centre: f32, middle: f32) -> f32 {
+    if middle <= 0.0 {
+        return 0.0;
+    }
+    let away = ((centre - middle) / middle).clamp(-1.0, 1.0);
+    SWITCHER_ARC * (1.0 - away * away)
+}
 
-/// The size of a stub's title.
-const STUB_TEXT_SIZE: f32 = 13.0;
+/// A card in the switcher. Narrow enough that two and a half fit across a
+/// note at its default width, so the cut-off third says there are more.
+const SWITCHER_CARD_WIDTH: f32 = 180.0;
+/// Tall enough to be worth reading: the switcher is how you find a note.
+const SWITCHER_CARD_HEIGHT: f32 = 180.0;
+/// How much of a note's text a switcher card shows.
+const SWITCHER_CARD_LINES: usize = 6;
+/// Between cards, and around the row.
+const SWITCHER_GAP: u16 = 8;
+const SWITCHER_PADDING: u16 = 8;
+
+/// The chevrons either side of a full-screen image, and the room around the
+/// picture and its buttons.
+const FULLSCREEN_CHEVRON: u16 = 24;
+const FULLSCREEN_PADDING: u16 = 16;
+const FULLSCREEN_GAP: u16 = 8;
+
+/// The size of the note menu's icon in the title bar.
+const MENU_BUTTON_ICON: u16 = 16;
 
 /// Size of the note body's text, in logical pixels.
 pub(super) const BODY_TEXT_SIZE: f32 = 14.0;
@@ -258,6 +258,8 @@ impl Fleck {
 
         let thumbnails = self.note_thumbnails(id);
         let microphone = self.note_microphone(id);
+        let switcher_button = Self::note_switcher_button(id);
+        let switcher = self.note_switcher(id);
         let preview = self.dictation_preview(id).map(|text| {
             widget::container(widget::text::body(text.to_string()))
                 .class(cosmic::theme::Container::Dialog(false))
@@ -268,12 +270,38 @@ impl Fleck {
         // The paper starts where the title bar ends, like any other app's
         // content; the title bar keeps the theme's colours.
         // The microphone floats over the paper's bottom-right corner.
-        let body = Stack::new()
-            .push(
-                widget::Column::with_capacity(2)
-                    .push(body)
-                    .push_maybe(thumbnails),
-            )
+        let body = Stack::new().push(
+            widget::Column::with_capacity(2)
+                .push(body)
+                .push_maybe(thumbnails),
+        );
+        let body = widget::container(body)
+            .class(cosmic::theme::Container::custom(note_paper_style(colour)))
+            .padding([NOTE_PADDING_Y, NOTE_PADDING_X])
+            .width(Length::Fill)
+            .height(Length::Fill);
+
+        // Everything from here sits *outside* the paper's padding, so the
+        // wash reaches the window's edges rather than leaving a frame of the
+        // note's colour, and the corner buttons keep their own margin.
+        let body = Stack::new().push(body);
+        // Clicking the wash puts the cards away, the way a dialog closes when
+        // you click outside it. It goes on before the corner buttons, so they
+        // stay visible and clickable above it.
+        let body = match switcher {
+            Some(cards) => body.push(
+                widget::mouse_area(
+                    widget::container(cards)
+                        .class(cosmic::theme::Container::custom(switcher_scrim))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .center_y(Length::Fill),
+                )
+                .on_press(Message::NoteSwitcherToggle(id)),
+            ),
+            None => body,
+        };
+        let body = body
             .push(
                 widget::container(
                     widget::Column::with_capacity(2)
@@ -287,25 +315,19 @@ impl Fleck {
                 .align_x(cosmic::iced::alignment::Horizontal::Right)
                 .align_y(cosmic::iced::alignment::Vertical::Bottom)
                 .padding(MICROPHONE_MARGIN),
+            )
+            // The switcher's button mirrors the microphone in the other
+            // corner.
+            .push(
+                widget::container(switcher_button)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(cosmic::iced::alignment::Horizontal::Left)
+                    .align_y(cosmic::iced::alignment::Vertical::Bottom)
+                    .padding(MICROPHONE_MARGIN),
             );
-        let body = widget::container(body)
-            .class(cosmic::theme::Container::custom(note_paper_style(colour)))
-            // The strip lies over the paper, so the text starts below where
-            // the resting bars sit rather than under them.
-            .padding(cosmic::iced::Padding {
-                top: f32::from(NOTE_PADDING_Y) + STUB_REST_HEIGHT,
-                right: f32::from(NOTE_PADDING_X),
-                bottom: f32::from(NOTE_PADDING_Y),
-                left: f32::from(NOTE_PADDING_X),
-            })
-            .width(Length::Fill)
-            .height(Length::Fill);
-        // The strip goes over the paper *after* its padding, so the tabs sit
-        // flush against the title bar rather than inset with the text.
-        let body: Element<'_, Message> = match self.note_stubs(id) {
-            Some(stubs) => Stack::new().push(body).push(stubs).into(),
-            None => body.into(),
-        };
+        let body: Element<'_, Message> = body.into();
+
         // Clicking in the note closes its menu. Presses on the open menu never
         // reach here: the menu is an overlay and takes them first.
         let body = widget::mouse_area(body).on_press(Message::NoteMenuClose(id));
@@ -340,11 +362,15 @@ impl Fleck {
     /// Fleck's own header bar for a note window, like libcosmic's main
     /// window: the menu on the left, the note's name, then the window buttons.
     fn note_header(&self, id: window::Id) -> Element<'_, Message> {
-        let menu_button = widget::button::text(crate::fl!("settings"))
+        // An icon, not the word: libcosmic centres a header's title on the
+        // window but clamps it clear of what is beside it, and a text button
+        // was wide enough to push the note's name off centre.
+        let menu_button = widget::button::icon(crate::icons::settings())
+            .icon_size(MENU_BUTTON_ICON)
             .height(Length::Fixed(f32::from(MENU_BUTTON_HEIGHT)))
             .padding([0, MENU_BUTTON_PADDING_X])
             .on_press(Message::NoteMenuToggle(id))
-            .class(text_button_class());
+            .class(icon_button_class(IconHoverRole::Accent));
         let mut menu = widget::popover(menu_button).position(widget::popover::Position::Point(
             cosmic::iced::Point::new(0.0, f32::from(MENU_BUTTON_HEIGHT)),
         ));
@@ -353,7 +379,7 @@ impl Fleck {
         // before its items (which act on release) could respond. Clicking in
         // the note's text closes it instead (see `view_note`).
         if self.note_menu == Some(id) {
-            menu = menu.popup(self.note_menu_popup(id));
+            menu = menu.popup(Self::note_menu_popup(id));
         }
 
         let title = self
@@ -362,7 +388,7 @@ impl Fleck {
             .and_then(|window| self.notes.get(&window.uuid))
             .map_or_else(
                 || fleck_core::UNNAMED.to_string(),
-                |note| display_name(note).to_string(),
+                |note| fleck_core::short_name(display_name(note)),
             );
         let mut header = widget::header_bar()
             .title(title)
@@ -537,13 +563,138 @@ impl Fleck {
             DictationState::Transcribing => widget::icon::from_name("content-loading-symbolic")
                 .size(MICROPHONE_ICON)
                 .handle(),
-            _ => crate::icons::microphone(),
+            _ => crate::icons::microphone_filled(),
         };
         widget::button::icon(icon)
             .icon_size(MICROPHONE_ICON)
             .padding(MICROPHONE_PADDING)
             .on_press(Message::VoiceToggle(id))
             .class(super::style::microphone_button_class(state))
+            .into()
+    }
+
+    /// The button in a note's bottom-left corner, the microphone's twin: it
+    /// raises the other notes as a row of cards.
+    fn note_switcher_button(id: window::Id) -> Element<'static, Message> {
+        widget::button::icon(crate::icons::mark())
+            .icon_size(MICROPHONE_ICON)
+            .padding(MICROPHONE_PADDING)
+            .on_press(Message::NoteSwitcherToggle(id))
+            .class(super::style::microphone_button_class(DictationState::Idle))
+            .into()
+    }
+
+    /// The other notes, as cards across the bottom of a note: about two and a
+    /// half fit, so the one cut off at the edge says there are more. Clicking
+    /// one shows it in this window.
+    ///
+    /// Notes that already have a window of their own are left out, so a click
+    /// can never end with two windows holding the same note.
+    pub(super) fn note_switcher(&self, id: window::Id) -> Option<Element<'_, Message>> {
+        if self.note_switcher != Some(id) {
+            return None;
+        }
+        let open: std::collections::HashSet<Uuid> =
+            self.windows.values().map(|window| window.uuid).collect();
+        let mut notes: Vec<&Note> = self
+            .notes
+            .values()
+            .filter(|note| !open.contains(&note.frontmatter.uuid))
+            .collect();
+        if notes.is_empty() {
+            return None;
+        }
+        notes.sort_by(|a, b| {
+            self.note_mtime(b.frontmatter.uuid)
+                .cmp(&self.note_mtime(a.frontmatter.uuid))
+        });
+
+        let offset = self.switcher_offset.get(&id).copied().unwrap_or(0.0);
+        // `responsive` outside the `scrollable`, not inside: a horizontal
+        // scrollable hands its content an infinite width (that is the point -
+        // the row grows past the viewport), and the arc needs the width of the
+        // window to know where its middle is. Inside, it would be handed
+        // infinity and the curve would come out as nothing at all.
+        Some(
+            widget::responsive(move |size| {
+                let middle = size.width / 2.0;
+                let mut row = widget::Row::with_capacity(notes.len()).spacing(SWITCHER_GAP);
+                for (at, note) in notes.iter().enumerate() {
+                    let centre = at as f32 * (SWITCHER_CARD_WIDTH + f32::from(SWITCHER_GAP))
+                        - offset
+                        + SWITCHER_CARD_WIDTH / 2.0;
+                    let lift = arc_lift(centre, middle);
+                    row = row.push(
+                        widget::container(Self::note_switcher_card(id, note)).padding(
+                            cosmic::iced::Padding {
+                                top: SWITCHER_ARC - lift,
+                                bottom: lift,
+                                left: 0.0,
+                                right: 0.0,
+                            },
+                        ),
+                    );
+                }
+                widget::mouse_area(
+                    widget::scrollable(row)
+                        .id(switcher_id(id))
+                        .direction(cosmic::iced::widget::scrollable::Direction::Horizontal(
+                            cosmic::iced::widget::scrollable::Scrollbar::hidden(),
+                        ))
+                        .on_scroll(move |viewport| {
+                            Message::NoteSwitcherScrolled(id, viewport.absolute_offset().x)
+                        })
+                        .width(Length::Fill),
+                )
+                .on_scroll(move |delta| {
+                    let movement = match delta {
+                        cosmic::iced::mouse::ScrollDelta::Lines { x, y } => {
+                            (x + y) * SWITCHER_WHEEL
+                        }
+                        cosmic::iced::mouse::ScrollDelta::Pixels { x, y } => x + y,
+                    };
+                    Message::NoteSwitcherWheel(id, movement)
+                })
+                .into()
+            })
+            .height(Length::Fixed(SWITCHER_CARD_HEIGHT + SWITCHER_ARC))
+            .into(),
+        )
+    }
+
+    /// One note in the switcher: its name and the start of its text, on its
+    /// own colour, like its card in the list.
+    fn note_switcher_card(id: window::Id, note: &Note) -> Element<'_, Message> {
+        let uuid = note.frontmatter.uuid;
+        let colour = Colour::from_name(&note.frontmatter.color);
+        let text_class = |text: Option<(u8, u8, u8)>| {
+            text.map_or(cosmic::theme::Text::Default, |text| {
+                cosmic::theme::Text::Color(rgb(text))
+            })
+        };
+        let preview = super::list::preview_lines(note, SWITCHER_CARD_LINES).join("\n");
+        let card = widget::Column::with_capacity(2)
+            .spacing(SWITCHER_GAP)
+            .push(
+                widget::text::heading(fleck_core::short_name(display_name(note)))
+                    .class(text_class(colour.heading_text().or(colour.text())))
+                    .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1))),
+            )
+            .push(
+                widget::text::body(preview)
+                    .class(text_class(colour.text()))
+                    .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(
+                        SWITCHER_CARD_LINES,
+                    ))),
+            );
+        let button = widget::button::custom(card)
+            .padding(SWITCHER_PADDING)
+            .width(Length::Fixed(SWITCHER_CARD_WIDTH))
+            .height(Length::Fixed(SWITCHER_CARD_HEIGHT))
+            .class(card_button_class(colour))
+            .on_press(Message::NoteRoute(id, uuid));
+        widget::container(button)
+            .class(cosmic::theme::Container::custom(switcher_card_shadow))
             .into()
     }
 
@@ -584,167 +735,9 @@ impl Fleck {
         })
     }
 
-    /// One stub in a note's left strip: a bar of its note's colour, the note's
-    /// name up the side of it once the strip is awake, and the panel it opens
-    /// into when the mouse is on this one. `last` is the final tab in the
-    /// strip, which draws no divider after itself.
-    fn note_stub(&self, id: window::Id, note: &Note, last: bool) -> Element<'_, Message> {
-        let uuid = note.frontmatter.uuid;
-        let colour = Colour::from_name(&note.frontmatter.color);
-        let name = display_name(note).to_string();
-        let hovered = self.stub_hovered == Some((id, uuid));
-        let awake = self.strip_hovered == Some(id);
-        let label = |text: String, lines: usize| {
-            widget::text::body(text)
-                .class(colour.text().map_or(cosmic::theme::Text::Default, |text| {
-                    cosmic::theme::Text::Color(rgb(text))
-                }))
-                .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(lines)))
-        };
-        // Asleep, a stub is a bar of colour with no name on it; awake, the name
-        // is painted up it by a canvas, since iced can rotate a canvas's
-        // contents but not a text widget's. Hovered, the stub becomes a panel
-        // and the text reads the usual way round.
-        let (face, padding): (Element<'_, Message>, u16) = if hovered {
-            let preview = super::list::preview_lines(note, STUB_PANEL_LINES).join("\n");
-            (
-                widget::Column::with_capacity(2)
-                    .spacing(STUB_PANEL_GAP)
-                    .push(label(name, 1))
-                    .push(label(preview, STUB_PANEL_LINES))
-                    .into(),
-                STUB_PADDING,
-            )
-        } else {
-            let height = if awake {
-                STUB_HEIGHT_AWAKE
-            } else {
-                STUB_REST_HEIGHT
-            };
-            (
-                widget::canvas(crate::stub::Stub {
-                    text: if awake { name } else { String::new() },
-                    fill: colour.paper().map(rgb),
-                    text_color: colour.text().map(rgb),
-                    size: STUB_TEXT_SIZE,
-                    last,
-                    across: true,
-                })
-                .width(Length::Fixed(STUB_WIDTH))
-                .height(Length::Fixed(height))
-                .into(),
-                0,
-            )
-        };
-        let stub = widget::button::custom(face)
-            .padding(padding)
-            .width(Length::Fixed(if hovered {
-                STUB_PANEL_WIDTH
-            } else {
-                STUB_WIDTH
-            }))
-            .height(Length::Fixed(if hovered {
-                STUB_PANEL_HEIGHT
-            } else if awake {
-                STUB_HEIGHT_AWAKE
-            } else {
-                STUB_REST_HEIGHT
-            }))
-            .class(if hovered {
-                card_button_class(colour)
-            } else {
-                // The canvas has already painted the stub, chamfers and all; a
-                // button's own rectangle would square it off again.
-                cosmic::theme::Button::Transparent
-            })
-            .on_press(Message::NoteRoute(id, uuid));
-        widget::mouse_area(stub)
-            .on_enter(Message::NoteStubHover(id, Some(uuid)))
-            .on_exit(Message::NoteStubHover(id, None))
-            .into()
-    }
-
-    /// The strip of stubs down the left edge of a note: one per other note,
-    /// coloured like its card, carrying the start of its name.
-    ///
-    /// Hovering one slides it out into a panel with the whole name and the
-    /// first lines of the note; clicking it shows that note in this window
-    /// (`Message::NoteRoute`) rather than opening anything new. Notes that
-    /// already have a window of their own are left out, so a click can never
-    /// end with two windows editing the same note.
-    fn note_stubs(&self, id: window::Id) -> Option<Element<'_, Message>> {
-        // No strip for a window Fleck doesn't know about. The note this window
-        // shows needs no excluding of its own: it is in `windows` too, so the
-        // open set below covers it.
-        self.windows.get(&id)?;
-        let open: std::collections::HashSet<Uuid> =
-            self.windows.values().map(|window| window.uuid).collect();
-        let mut notes: Vec<&Note> = self
-            .notes
-            .values()
-            .filter(|note| !open.contains(&note.frontmatter.uuid))
-            .collect();
-        if notes.is_empty() {
-            return None;
-        }
-        notes.sort_by(|a, b| {
-            self.note_mtime(b.frontmatter.uuid)
-                .cmp(&self.note_mtime(a.frontmatter.uuid))
-        });
-
-        let final_tab = notes.len() - 1;
-        let mut strip = widget::Row::with_capacity(notes.len());
-        for (position, note) in notes.into_iter().enumerate() {
-            strip = strip.push(self.note_stub(id, note, position == final_tab));
-        }
-
-        // The strip as a whole is what wakes the bars into named stubs; an
-        // individual stub is what opens a panel.
-        Some(
-            widget::mouse_area(
-                widget::container(
-                    widget::scrollable(strip)
-                        .id(strip_id(id))
-                        .direction(cosmic::iced::widget::scrollable::Direction::Horizontal(
-                            cosmic::iced::widget::scrollable::Scrollbar::hidden(),
-                        ))
-                        .on_scroll(move |viewport| {
-                            Message::NoteStripScrolled(id, viewport.absolute_offset().x)
-                        })
-                        .width(Length::Fill),
-                )
-                .width(Length::Fill)
-                // Only as tall as the strip needs: a container filling the
-                // note would mean the mouse never left the strip, so it stayed
-                // awake while you typed.
-                .height(Length::Fixed(
-                    if self.stub_hovered.is_some_and(|(w, _)| w == id) {
-                        STUB_PANEL_HEIGHT
-                    } else if self.strip_hovered == Some(id) {
-                        STUB_HEIGHT_AWAKE
-                    } else {
-                        STUB_BAND
-                    },
-                ))
-                .align_x(cosmic::iced::alignment::Horizontal::Left)
-                .align_y(cosmic::iced::alignment::Vertical::Top),
-            )
-            .on_enter(Message::NoteStripHover(id, true))
-            .on_exit(Message::NoteStripHover(id, false))
-            .on_scroll(move |delta| {
-                let movement = match delta {
-                    cosmic::iced::mouse::ScrollDelta::Lines { x, y } => (x + y) * STUB_WHEEL_LINE,
-                    cosmic::iced::mouse::ScrollDelta::Pixels { x, y } => x + y,
-                };
-                Message::NoteStripWheel(id, movement)
-            })
-            .into(),
-        )
-    }
-
     /// The menu under a note's settings button: rename, delete, back to the
     /// list, and the app-wide theme.
-    fn note_menu_popup(&self, id: window::Id) -> Element<'_, Message> {
+    fn note_menu_popup(id: window::Id) -> Element<'static, Message> {
         let item = |label: String, message: Message| {
             widget::button::custom(widget::text::body(label))
                 .class(menu_item_button_class())
@@ -752,7 +745,7 @@ impl Fleck {
                 .width(Length::Fill)
                 .on_press(message)
         };
-        let mut menu = widget::Column::with_capacity(8)
+        let menu = widget::Column::with_capacity(8)
             .push(item(crate::fl!("edit-name"), Message::NoteRenameStart(id)))
             .push(item(
                 crate::fl!("change-colour"),
@@ -766,28 +759,98 @@ impl Fleck {
             .push(item(
                 crate::fl!("back-to-list"),
                 Message::NoteBackToList(id),
-            ))
-            .push(widget::divider::horizontal::default())
-            .push(
-                widget::container(widget::text::caption(crate::fl!("theme")))
-                    .padding([MENU_ITEM_PADDING_Y, MENU_ITEM_PADDING_X]),
-            );
-        for theme in AppTheme::ALL {
-            menu = menu.push(
-                widget::container(widget::radio(
-                    widget::text::body(theme.label()),
-                    theme,
-                    Some(self.theme),
-                    Message::SetTheme,
-                ))
-                .padding([MENU_ITEM_PADDING_Y, MENU_ITEM_PADDING_X]),
-            );
-        }
+            ));
         widget::container(menu)
             .class(cosmic::theme::Container::Dropdown)
             .padding(MENU_PADDING)
             .width(Length::Fixed(MENU_WIDTH))
             .into()
+    }
+
+    /// One image, filling the screen: the window itself goes fullscreen, so
+    /// this is the whole of it - the picture, a chevron on each side when the
+    /// note has more than one, and the same Copy and Delete the dialog offers.
+    pub(super) fn image_fullscreen<'a>(
+        &'a self,
+        viewer: window::Id,
+        note: window::Id,
+        name: &'a str,
+    ) -> Element<'a, Message> {
+        let Some(uuid) = self.windows.get(&note).map(|window| window.uuid) else {
+            return widget::text::body(crate::fl!("image-missing")).into();
+        };
+        // The chevrons and Close act on the viewer; Copy and Delete act on the
+        // note the picture belongs to.
+        let id = note;
+        let picture: Element<'_, Message> = match self.store.image_path(uuid, name) {
+            Some(path) => widget::image(widget::image::Handle::from_path(path))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(cosmic::iced::ContentFit::Contain)
+                .into(),
+            None => widget::text::body(crate::fl!("image-missing")).into(),
+        };
+
+        let several = self
+            .notes
+            .get(&uuid)
+            .is_some_and(|note| fleck_core::image_links(&note.body).len() > 1);
+        let chevron = |icon: &'static str, forward: bool| {
+            widget::button::icon(widget::icon::from_name(icon).size(FULLSCREEN_CHEVRON))
+                .padding(FULLSCREEN_PADDING)
+                .on_press(Message::NoteImageStep(viewer, forward))
+                .class(icon_button_class(IconHoverRole::Accent))
+        };
+        let mut row = widget::Row::with_capacity(3)
+            .align_y(cosmic::iced::Alignment::Center)
+            .width(Length::Fill)
+            .height(Length::Fill);
+        if several {
+            row = row.push(chevron("go-previous-symbolic", false));
+        }
+        row = row.push(
+            widget::container(picture)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+        );
+        if several {
+            row = row.push(chevron("go-next-symbolic", true));
+        }
+
+        let actions = widget::Row::with_capacity(2)
+            .spacing(FULLSCREEN_GAP)
+            .push(
+                widget::button::suggested(crate::fl!("image-copy"))
+                    .on_press(Message::NoteImageCopy(id, name.to_string())),
+            )
+            .push(
+                widget::button::destructive(crate::fl!("image-delete"))
+                    .on_press(Message::NoteImageRemove(id, name.to_string())),
+            );
+
+        // Its own title bar, like a note's: the window has no decorations of
+        // its own, so closing it lives up here rather than among the actions.
+        let header = widget::header_bar()
+            .title(self.notes.get(&uuid).map_or_else(String::new, |note| {
+                fleck_core::short_name(display_name(note))
+            }))
+            .focused(self.core.focused_window() == Some(viewer))
+            .on_close(Message::NoteImageShrink(viewer))
+            .on_drag(Message::NoteWindowDrag(viewer));
+
+        widget::container(
+            widget::Column::with_capacity(3)
+                .spacing(FULLSCREEN_GAP)
+                .align_x(cosmic::iced::Alignment::Center)
+                .push(header)
+                .push(row)
+                .push(actions),
+        )
+        .class(cosmic::theme::Container::WindowBackground)
+        .padding([0, 0, FULLSCREEN_PADDING, 0])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     }
 
     /// The colour dialog's swatch grid, and the dialog around it.
@@ -842,16 +905,39 @@ impl Fleck {
     /// window puts one. For the dialogs that only pick or dismiss; the rename
     /// and delete confirmations keep a Cancel button of their own.
     fn with_close_button(id: window::Id, dialog: Element<'_, Message>) -> Element<'_, Message> {
+        Self::with_window_buttons(id, dialog, false)
+    }
+
+    /// A dialog with the buttons a window has in its corner: close, and -
+    /// for a picture - maximise beside it, where a window's own maximise
+    /// button would be rather than down among the actions.
+    fn with_window_buttons(
+        id: window::Id,
+        dialog: Element<'_, Message>,
+        expandable: bool,
+    ) -> Element<'_, Message> {
         let close = widget::button::icon(
             widget::icon::from_name("window-close-symbolic").size(DIALOG_CLOSE_ICON),
         )
         .extra_small()
         .on_press(Message::NoteDialogCancel(id))
         .class(icon_button_class(IconHoverRole::Accent));
+        let mut buttons = widget::Row::with_capacity(2).spacing(DIALOG_BUTTON_GAP);
+        if expandable {
+            buttons = buttons.push(
+                widget::button::icon(
+                    widget::icon::from_name("window-maximize-symbolic").size(DIALOG_CLOSE_ICON),
+                )
+                .extra_small()
+                .on_press(Message::NoteImageExpand(id))
+                .class(icon_button_class(IconHoverRole::Accent)),
+            );
+        }
+        let buttons = buttons.push(close);
         Stack::new()
             .push(dialog)
             .push(
-                widget::container(close)
+                widget::container(buttons)
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .align_x(cosmic::iced::alignment::Horizontal::Right)
@@ -926,7 +1012,7 @@ impl Fleck {
                         widget::button::destructive(crate::fl!("image-delete"))
                             .on_press(Message::NoteImageRemove(id, name.clone())),
                     )
-                    .apply(|dialog| Self::with_close_button(id, dialog.into()))
+                    .apply(|dialog| Self::with_window_buttons(id, dialog.into(), true))
             }
             NoteDialog::Delete => {
                 let name = self.notes.get(&uuid).map_or("", display_name);

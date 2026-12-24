@@ -8,7 +8,6 @@ mod notify;
 mod palette;
 mod ruled;
 mod sandbox;
-mod stub;
 mod undo;
 mod voice;
 
@@ -279,6 +278,16 @@ fn xdg_data_home() -> std::path::PathBuf {
     )
 }
 
+fn xdg_config_home() -> std::path::PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME").map_or_else(
+        || {
+            let home = std::env::var_os("HOME").expect("HOME is set");
+            std::path::PathBuf::from(home).join(".config")
+        },
+        std::path::PathBuf::from,
+    )
+}
+
 fn xdg_state_home() -> std::path::PathBuf {
     std::env::var_os("XDG_STATE_HOME").map_or_else(
         || {
@@ -486,6 +495,10 @@ fn main() -> cosmic::iced::Result {
             reminders_path: reminders_path(),
             background,
             data_dir: xdg_data_home().join("fleck"),
+            config_home: xdg_config_home(),
+            // Set by whatever started Fleck - the panel applet passes one so
+            // the window it asked for comes up in front.
+            activation_token: std::env::var("XDG_ACTIVATION_TOKEN").ok(),
             dbus_connection: connection,
             dbus_rx,
         },

@@ -12,7 +12,10 @@ const SEARCH: &[u8] = include_bytes!("../../data/icons/iconoir/search.svg");
 /// Fleck's own icon, in its monochrome form: a note with a fleck on it.
 const MARK: &[u8] =
     include_bytes!("../../data/icons/fleck/io.github.joelebukatobi.Fleck-symbolic.svg");
-const MICROPHONE: &[u8] = include_bytes!("../../data/icons/iconoir/microphone.svg");
+const SETTINGS: &[u8] = include_bytes!("../../data/icons/iconoir/settings.svg");
+/// Iconoir's solid microphone: the dictation button's circle is a dark disc,
+/// and a filled mic reads on it where an outline looked like a sketch.
+const MICROPHONE_FILLED: &[u8] = include_bytes!("../../data/icons/iconoir/microphone-filled.svg");
 
 /// The delete button on each card.
 pub fn trash() -> widget::icon::Handle {
@@ -29,9 +32,14 @@ pub fn search() -> widget::icon::Handle {
     widget::icon::from_svg_bytes(SEARCH).symbolic(true)
 }
 
-/// The dictation button in the corner of a note.
-pub fn microphone() -> widget::icon::Handle {
-    widget::icon::from_svg_bytes(MICROPHONE).symbolic(true)
+/// The dictation button's microphone, filled.
+pub fn microphone_filled() -> widget::icon::Handle {
+    widget::icon::from_svg_bytes(MICROPHONE_FILLED).symbolic(true)
+}
+
+/// The button at the top-left of a note, which opens its menu.
+pub fn settings() -> widget::icon::Handle {
+    widget::icon::from_svg_bytes(SETTINGS).symbolic(true)
 }
 
 /// The panel applet icon (`fleck --applet`): Fleck's own mark.
@@ -55,7 +63,7 @@ mod tests {
 
     #[test]
     fn the_iconoir_icons_use_stroke_one_and_a_half() {
-        for bytes in [TRASH, TRASH_FILLED, SEARCH, MICROPHONE] {
+        for bytes in [TRASH, TRASH_FILLED, SEARCH, MICROPHONE_FILLED, SETTINGS] {
             assert_eq!(stroke_width(bytes), "1.5");
         }
     }
@@ -71,7 +79,14 @@ mod tests {
 
     #[test]
     fn handles_are_marked_symbolic() {
-        for handle in [trash(), trash_filled(), search(), mark(), microphone()] {
+        for handle in [
+            trash(),
+            trash_filled(),
+            search(),
+            mark(),
+            microphone_filled(),
+            settings(),
+        ] {
             assert!(handle.symbolic);
         }
     }

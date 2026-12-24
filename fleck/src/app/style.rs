@@ -418,7 +418,9 @@ pub(super) fn text_button_class() -> cosmic::theme::Button {
                 false,
                 &cosmic::theme::Button::Text,
             );
-            style.text_color = Some(muted_color(theme));
+            // The same white as the title beside it: a grey label read as
+            // disabled next to a white window title.
+            style.text_color = Some(Color::from(theme.current_container().on));
             style
         }),
         disabled: Box::new(|theme| {
@@ -562,17 +564,21 @@ pub(super) fn microphone_button_class(state: super::DictationState) -> cosmic::t
         let cosmic = theme.cosmic();
         let accent: Color = cosmic.accent.base.into();
         let (background, icon) = match state {
-            super::DictationState::Idle => (
-                Color {
-                    a: if pressed {
-                        MICROPHONE_IDLE_PRESSED
-                    } else {
-                        MICROPHONE_IDLE_FADE
-                    },
-                    ..Color::from(cosmic.background(theme.transparent).component.base)
-                },
-                muted_color(theme),
-            ),
+            // One dark disc on every note, white microphone on it. The
+            // note's own colours were tried first and did not hold up: the
+            // deeper shade of a pale paper is pleasant on yellow and muddy on
+            // orange. A fixed dark reads as chrome, like the title bar above
+            // it, and is legible on all nine colours - and it is fixed rather
+            // than the theme's, because COSMIC's own title bar is pale in
+            // light mode, which would leave a white mic on a white disc.
+            super::DictationState::Idle => {
+                let background = if pressed {
+                    darken(MICROPHONE_DISC, MICROPHONE_PRESSED_DARKEN)
+                } else {
+                    MICROPHONE_DISC
+                };
+                (background, Color::WHITE)
+            }
             // Steady, not blinking: a flashing button is harder to read than
             // one that has simply changed colour.
             super::DictationState::Recording => (accent, Color::from(cosmic.accent.on)),
@@ -599,10 +605,62 @@ pub(super) fn microphone_button_class(state: super::DictationState) -> cosmic::t
     }
 }
 
-/// How solid the button's circle is at rest, and while held: enough to find
-/// against the note's paper without competing with the text.
-const MICROPHONE_IDLE_FADE: f32 = 0.35;
-const MICROPHONE_IDLE_PRESSED: f32 = 0.5;
+/// The wash the switcher's cards sit on: the note's paper is still there
+/// underneath, but at this opacity its text reads as covered rather than
+/// merely faded. COSMIC's frosted glass is a compositor effect - it blurs
+/// what is behind a *window* - so a window cannot blur its own text; this
+/// covers instead of blurring, to the same end.
+pub(super) fn switcher_scrim(theme: &cosmic::Theme) -> cosmic::iced::widget::container::Style {
+    let mut style = <cosmic::Theme as cosmic::iced::widget::container::Catalog>::style(
+        theme,
+        &cosmic::theme::Container::Transparent,
+    );
+    style.background = Some(
+        Color {
+            a: SWITCHER_SCRIM_ALPHA,
+            ..Color::from(theme.cosmic().background(theme.transparent).base)
+        }
+        .into(),
+    );
+    style
+}
+
+/// How dense that wash is: enough that a line of text underneath is shape
+/// rather than words.
+const SWITCHER_SCRIM_ALPHA: f32 = 0.92;
+
+/// A switcher card's shadow: the cards float over the note's paper with
+/// nothing behind them, so the shadow is what lifts them off it.
+pub(super) fn switcher_card_shadow(
+    theme: &cosmic::Theme,
+) -> cosmic::iced::widget::container::Style {
+    let mut style = <cosmic::Theme as cosmic::iced::widget::container::Catalog>::style(
+        theme,
+        &cosmic::theme::Container::Transparent,
+    );
+    style.shadow = cosmic::iced::Shadow {
+        color: Color {
+            a: SWITCHER_SHADOW_ALPHA,
+            ..Color::BLACK
+        },
+        offset: cosmic::iced::Vector::new(0.0, SWITCHER_SHADOW_DROP),
+        blur_radius: SWITCHER_SHADOW_BLUR,
+    };
+    style.border.radius = CARD_RADIUS.into();
+    style
+}
+
+/// How dark a card's shadow is, how far it falls, and how soft it is.
+const SWITCHER_SHADOW_ALPHA: f32 = 0.35;
+const SWITCHER_SHADOW_DROP: f32 = 4.0;
+const SWITCHER_SHADOW_BLUR: f32 = 12.0;
+
+/// The disc behind the microphone: a fixed dark neutral, the same on every
+/// note and in both light and dark mode.
+const MICROPHONE_DISC: Color = Color::from_rgb(0.16, 0.16, 0.16);
+/// How much the circle darkens while held. It is the note's own heading
+/// shade at rest, so pressing deepens it rather than making it more solid.
+const MICROPHONE_PRESSED_DARKEN: f32 = 0.9;
 /// How far the accent fades while Fleck works out what was said.
 const MICROPHONE_WORKING_FADE: f32 = 0.5;
 /// Enough to round a 16 px icon with 12 px padding into a circle.

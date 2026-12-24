@@ -202,9 +202,13 @@ impl Fleck {
         let now = Local::now();
         let reminders = self.reminders.sorted();
         if reminders.is_empty() {
-            return widget::container(widget::text::body(crate::fl!("reminders-empty")))
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
+            return widget::Column::with_capacity(2)
+                .push(
+                    widget::container(widget::text::body(crate::fl!("reminders-empty")))
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill),
+                )
+                .push(self.reminders_footer())
                 .into();
         }
         let mut cards = widget::Column::with_capacity(reminders.len()).spacing(CARD_SPACING);
@@ -214,19 +218,71 @@ impl Fleck {
         let list = widget::scrollable(cards)
             .width(Length::Fill)
             .height(Length::Fill);
-        if !self.reminders.any_done() {
-            return list.into();
-        }
         widget::Column::with_capacity(2)
             .spacing(CARD_SPACING)
             .push(list)
-            .push(
+            .push(self.reminders_footer())
+            .into()
+    }
+
+    /// Under the reminders: "Clear finished", when there is anything to clear.
+    fn reminders_footer(&self) -> Element<'_, Message> {
+        let mut footer = widget::Row::with_capacity(1).align_y(Alignment::Center);
+        if self.reminders.any_done() {
+            footer = footer.push(
                 widget::container(
                     widget::button::text(crate::fl!("reminders-clear-done"))
                         .on_press(Message::ReminderClearDone)
                         .class(super::style::text_button_class()),
                 )
                 .align_right(Length::Fill),
+            );
+        }
+        footer.into()
+    }
+
+    /// Settings: the handful of things that are about Fleck rather than about
+    /// one note. Reached from the dropdown beside Notes and Reminders.
+    pub(super) fn view_settings(&self) -> Element<'_, Message> {
+        let mut themes = widget::Column::with_capacity(super::theme::AppTheme::ALL.len() + 1)
+            .spacing(FORM_LABEL_GAP)
+            .push(widget::text::caption(crate::fl!("theme")));
+        for theme in super::theme::AppTheme::ALL {
+            themes = themes.push(widget::radio(
+                widget::text::body(theme.label()),
+                theme,
+                Some(self.theme),
+                Message::SetTheme,
+            ));
+        }
+
+        // A radio like the themes above it, not a toggler: the two blocks are
+        // read together, and a lone toggler among radios looks like a
+        // different kind of thing. Picking it again turns it off.
+        let autostart = self.autostart;
+        let login = widget::Column::with_capacity(2)
+            .spacing(FORM_LABEL_GAP)
+            .push(widget::text::caption(crate::fl!("autostart-title")))
+            .push(widget::radio(
+                widget::text::body(crate::fl!("autostart")),
+                true,
+                autostart.then_some(true),
+                move |_| Message::AutostartToggled(!autostart),
+            ));
+
+        widget::dialog()
+            .title(crate::fl!("settings"))
+            .width(Length::Fixed(super::list::dialog_width(
+                self.list_window_width,
+            )))
+            .control(
+                widget::Column::with_capacity(2)
+                    .spacing(CARD_SPACING)
+                    .push(themes)
+                    .push(login),
+            )
+            .primary_action(
+                widget::button::suggested(crate::fl!("close")).on_press(Message::SettingsClose),
             )
             .into()
     }

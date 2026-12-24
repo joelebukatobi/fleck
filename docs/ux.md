@@ -80,7 +80,7 @@ Modelled on the Windows Sticky Notes list window.
 ## Window title bar
 
 - Fleck draws each note window's title bar itself, in the same style as the notes
-  list's: a **Settings** button on the left (COSMIC's text-button style: a grey label at rest; on hover a background, and the label turns the accent colour; its menu opens flush with the button's left edge), the note's name, then
+  list's: a **settings icon** on the left (Iconoir's gear, 16 px; on hover a background and the accent colour; its menu opens flush with the button's left edge), the note's name, then
   the window buttons COSMIC is set to show.
 - Drag the bar to move the window; double-click it to maximise.
 
@@ -89,6 +89,10 @@ Modelled on the Windows Sticky Notes list window.
 - Just the note text. The menu and name live in the title bar.
 - A note's name is its first line of text, until it is renamed from the note's
   menu or the notes list.
+- Wherever a name is a label rather than the text itself — a window's title, a
+  card, a tab, the panel menu — it is cut to **three words** with an ellipsis. An
+  unnamed note is titled by a line of its own text, which can run on for a
+  paragraph.
 - **The note menu:**
   - **Rename Note** — a small "Rename note" dialog over the note, with Save and
     Cancel. Enter saves.
@@ -99,8 +103,6 @@ Modelled on the Windows Sticky Notes list window.
   - **Delete Note** — the same "Delete note?" confirmation as the list. If no
     other window is open, the notes list opens afterwards.
   - **Main Menu** — opens the notes list, or brings it forward. The note stays open.
-  - **Theme** — System, Light or Dark, for every Fleck window. System follows
-    COSMIC. Remembered between runs.
   - Picking anything, pressing the settings button again, or clicking in the note closes it.
 - The note text has no border.
 - The note text is ruled like lined paper: evenly spaced dotted lines, one per
@@ -109,27 +111,20 @@ Modelled on the Windows Sticky Notes list window.
 - Resizing the window fills the new space with lines.
 - Text must sit on the lines, and the lines scroll with the text.
 
-## The strip of other notes
+## The other notes, from inside a note
 
-- Across the top of a note, under its title bar, sits a **tab per other note**,
-  coloured like that note's card.
-- **At rest** the tabs are 6 px bars of colour and nothing else, so the strip
-  reads as something tucked under the title bar rather than a panel over the
-  note. The note's first line of text starts below them.
-- **With the mouse over the strip** the tabs grow to 28 px and show as much of
-  each note's name as fits, cut with an ellipsis.
-- **With the mouse on one tab**, it opens into a panel with the note's whole
-  name and the first lines of its text.
-- **Clicking a tab shows that note in this window.** No window opens or closes:
-  the window keeps its place and changes what it holds. The note being left is
-  saved first.
+- A round button in a note's **bottom-left corner**, the microphone's twin: the
+  same dark disc, with Fleck's own mark on it.
+- Clicking it raises the other notes as a **row of cards** across the bottom of
+  the note — name and the first lines, on each note's own colour, like its card
+  in the list. About two and a half fit, so the one cut off at the edge says
+  there are more; scrolling sideways brings in the rest.
+- **Clicking a card shows that note in this window.** No window opens or closes:
+  the window keeps its place and changes what it holds, and the note being left
+  is saved first.
 - Notes that already have a window of their own are left out, so no two windows
   can ever hold the same note.
-- The strip runs the full width of the note and scrolls sideways when there are
-  more tabs than fit. It has no scrollbar: an ordinary wheel over the strip
-  scrolls it, as does a sideways swipe.
-- Clicking in the note puts the strip back to sleep, as does moving the mouse
-  off the band along the top.
+- Clicking in the note puts the cards away, as does the button itself.
 
 ## Images in a note
 
@@ -138,6 +133,12 @@ Modelled on the Windows Sticky Notes list window.
   file that isn't an image Fleck can show is ignored.
 - Drops come through COSMIC's own drag-and-drop, so they work on Wayland; the window
   toolkit's file-drop event is X11-only.
+- A picture's dialog has a **maximise** button beside its close button, where a
+  window's own buttons sit. It opens the picture in **its own full-screen
+  window**, leaving the note the size you left it.
+  - Chevrons either side step through the note's pictures, wrapping at the ends.
+    They only appear when the note has more than one.
+  - Copy and Delete are there too, and Close puts the window away.
 - **In the text:** the image shows as its own line — a picture icon and the file
   name — in the note's own colours. It is ordinary text, so it moves with the
   paragraph around it, and cut, paste, undo and search treat it like any other line.
@@ -171,7 +172,10 @@ Modelled on the Windows Sticky Notes list window.
 
 - A round **microphone** button floats over the bottom-right of every note, 16 px in
   from both edges.
-- At rest it is a faint circle over the paper. Click it to start recording and it
+- At rest it is a **dark disc with a white microphone on it**, the same on every
+  note colour and in both light and dark mode. The note's own colours were tried
+  and did not hold: a deeper shade of pale paper is pleasant on yellow and muddy
+  on orange. The disc reads as chrome, like the title bar above it. Click it to start recording and it
   turns a steady accent colour; click again to stop, and it fades while the speech is
   turned into text.
 - While it listens, a small panel above the button shows what has been said so far,
@@ -214,8 +218,13 @@ Modelled on the Windows Sticky Notes list window.
 - A reminder missed while Fleck was closed fires as soon as Fleck starts, and a
   repeating one moves to the next occurrence still ahead rather than firing for every
   one it slept through.
-- With the autostart entry installed, Fleck waits in the background (`fleck
-  --background`, no windows) so reminders fire without it being open.
+- A reminder can only fire if something is running, so **Start Fleck at login** sits
+  in Settings. Turned on, Fleck waits in the background after you log in (`fleck
+  --background`, no windows) and reminders fire whether or not Fleck is open.
+- It is switched on for you the first time you set a reminder, and can be switched
+  off again. Installing Fleck never turns it on: a notes app should not add a login
+  process for someone who never asked for a reminder.
+- Turning it on writes an autostart entry; turning it off removes it.
 - Reminders live in `~/.local/share/fleck/reminders.toml`.
 
 ## Look
