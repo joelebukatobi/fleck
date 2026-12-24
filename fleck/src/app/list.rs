@@ -248,7 +248,7 @@ impl Fleck {
         let heading_text = colour.heading_text();
         // One line, cut with an ellipsis: a note with no name of its own is
         // titled by its first line, which can be a whole paragraph.
-        let title = widget::text::heading(display_name(note).to_string())
+        let title = widget::text::heading(fleck_core::short_name(display_name(note)))
             .class(text_class(heading_text))
             .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)))
             .width(Length::Fill);

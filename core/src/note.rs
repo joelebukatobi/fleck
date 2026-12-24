@@ -108,6 +108,31 @@ pub const UNNAMED: &str = "New note";
 
 /// The name to show for a note: the explicit `frontmatter.name` when set,
 /// otherwise the first non-empty body line (`title`), otherwise `UNNAMED`.
+/// How many words of a name are shown where a name is a label rather than the
+/// text itself.
+pub const NAME_WORDS: usize = 3;
+
+/// A name short enough to be a label: the first `NAME_WORDS` words, with an
+/// ellipsis when there were more.
+///
+/// A note that was never named is titled by its first line of text, which can
+/// be a whole sentence - or, dictated, a paragraph. Cutting by words rather
+/// than by characters keeps the cut where a reader would make it.
+#[must_use]
+pub fn short_name(name: &str) -> String {
+    let mut words = name.split_whitespace();
+    let kept: Vec<&str> = words.by_ref().take(NAME_WORDS).collect();
+    if kept.is_empty() {
+        return name.trim().to_string();
+    }
+    let shortened = kept.join(" ");
+    if words.next().is_some() {
+        format!("{shortened}…")
+    } else {
+        shortened
+    }
+}
+
 pub fn display_name(note: &Note) -> &str {
     if note.frontmatter.name.is_empty() {
         let title = title(note);
@@ -151,6 +176,36 @@ fn image_link(line: &str) -> Option<&str> {
 /// body is NOT disposable — the name is content worth keeping.
 pub fn is_disposable(note: &Note) -> bool {
     note.body.trim().is_empty() && note.frontmatter.name.trim().is_empty()
+}
+
+#[cfg(test)]
+mod short_name_tests {
+    use super::*;
+
+    #[test]
+    fn a_short_name_is_left_alone() {
+        assert_eq!(short_name("Songs List"), "Songs List");
+        assert_eq!(short_name("Meta Questions Here"), "Meta Questions Here");
+    }
+
+    #[test]
+    fn a_long_name_keeps_three_words_and_an_ellipsis() {
+        assert_eq!(
+            short_name("Provide a time you had to deal with a difficult situation"),
+            "Provide a time…"
+        );
+    }
+
+    #[test]
+    fn the_spacing_of_the_original_does_not_matter() {
+        assert_eq!(short_name("  one   two \n three  four "), "one two three…");
+    }
+
+    #[test]
+    fn a_name_of_nothing_stays_nothing() {
+        assert_eq!(short_name("   "), "");
+        assert_eq!(short_name(""), "");
+    }
 }
 
 #[cfg(test)]

@@ -193,7 +193,7 @@ impl Fleck {
             .and_then(|uuid| self.notes.get(&uuid))
             .map_or_else(
                 || crate::fl!("reminder-untitled"),
-                |note| display_name(note).to_string(),
+                |note| fleck_core::short_name(display_name(note)),
             )
     }
 
