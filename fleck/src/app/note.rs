@@ -291,7 +291,10 @@ impl Fleck {
         let body = match switcher {
             Some(cards) => body.push(
                 widget::mouse_area(
-                    widget::container(cards)
+                    // The wash reaches the window's edges; the cards keep the
+                    // note's own left and right margin, so they line up with
+                    // the text they cover.
+                    widget::container(widget::container(cards).padding([0, NOTE_PADDING_X]))
                         .class(cosmic::theme::Container::custom(switcher_scrim))
                         .width(Length::Fill)
                         .height(Length::Fill)
