@@ -26,6 +26,9 @@ use crate::icons;
 /// different program, even though it now lives in the same binary.
 const APP_ID: &str = "io.github.joelebukatobi.FleckApplet";
 
+/// The name Fleck owns on the session bus while it is running.
+const APP_NAME: &str = "io.github.joelebukatobi.Fleck";
+
 /// Mirrors `main.rs`'s `RELAUNCH_TIMEOUT`: long enough for a normal D-Bus
 /// round trip, short enough that a wedged Fleck doesn't freeze the panel.
 const CLICK_TIMEOUT: Duration = Duration::from_secs(3);
@@ -116,7 +119,16 @@ async fn try_show_list(token: String) -> ShowListOutcome {
 /// app rather than re-entering the applet.
 fn app_command() -> std::io::Result<std::process::Command> {
     let exe = std::env::current_exe()?;
-    Ok(std::process::Command::new(exe))
+    // ...unless that file is gone. A rebuild replaces the binary, so a
+    // long-running applet's own path can point at an inode that no longer
+    // exists, and starting it fails with "No such file or directory". `fleck`
+    // on PATH is the installed name and is what a user's applet would run
+    // anyway.
+    if exe.is_file() {
+        Ok(std::process::Command::new(exe))
+    } else {
+        Ok(std::process::Command::new("fleck"))
+    }
 }
 
 /// Spawns the app (this executable, no `--applet`) detached from the
@@ -250,6 +262,52 @@ async fn list_notes() -> Vec<(String, String, bool)> {
     }
 }
 
+/// Whether Fleck is running, and word of it starting or stopping.
+///
+/// The icon is an indicator, not a launcher: it is in the panel while Fleck
+/// is, and gone when Fleck quits. The bus is the one thing that knows -
+/// `io.github.joelebukatobi.Fleck` has an owner exactly while Fleck is up -
+/// so this asks once and then listens, rather than polling.
+fn watch_fleck() -> cosmic::iced::Subscription<bool> {
+    use cosmic::iced::futures::{SinkExt, StreamExt};
+    use cosmic::iced::stream;
+
+    cosmic::iced::Subscription::run_with("fleck-running", |_: &&str| {
+        stream::channel(
+            4,
+            |mut output: cosmic::iced::futures::channel::mpsc::Sender<bool>| async move {
+                let Ok(connection) = zbus::Connection::session().await else {
+                    let _ = output.send(false).await;
+                    std::future::pending::<()>().await;
+                    unreachable!("the stream is kept alive by the pending future");
+                };
+                let Ok(dbus) = zbus::fdo::DBusProxy::new(&connection).await else {
+                    let _ = output.send(false).await;
+                    std::future::pending::<()>().await;
+                    unreachable!("the stream is kept alive by the pending future");
+                };
+                let name = zbus::names::BusName::try_from(APP_NAME).expect("a valid bus name");
+                let running = dbus.name_has_owner(name.clone()).await.unwrap_or(false);
+                let _ = output.send(running).await;
+
+                let Ok(mut changes) = dbus.receive_name_owner_changed().await else {
+                    std::future::pending::<()>().await;
+                    unreachable!("the stream is kept alive by the pending future");
+                };
+                while let Some(change) = changes.next().await {
+                    let Ok(args) = change.args() else { continue };
+                    if args.name().as_str() != APP_NAME {
+                        continue;
+                    }
+                    let _ = output.send(args.new_owner().is_some()).await;
+                }
+                std::future::pending::<()>().await;
+                unreachable!("the stream is kept alive by the pending future");
+            },
+        )
+    })
+}
+
 /// A proxy onto the running Fleck, or `None` if the session bus or the proxy
 /// itself could not be reached - which includes Fleck not running.
 async fn proxy() -> Option<FleckProxy<'static>> {
@@ -276,6 +334,8 @@ pub struct FleckApplet {
     /// Whether that right-click found any note on screen, which is what tells
     /// the menu to offer Hide rather than Show.
     anything_visible: bool,
+    /// Whether Fleck is running. The icon is in the panel only while it is.
+    running: bool,
     /// How the applet asks the compositor for an activation token. A click
     /// without one cannot bring Fleck's window forward; Wayland only lets a
     /// window take focus when something that already has it says so.
@@ -289,6 +349,8 @@ pub enum Message {
     /// The compositor's answer about activation tokens: the channel to ask on,
     /// or a token that was asked for.
     Token(TokenUpdate),
+    /// Fleck started, or stopped.
+    FleckRunning(bool),
     /// The icon was right-clicked: fetch the notes, then open the menu.
     MenuRequested,
     /// The notes came back, so the menu has something to list.
@@ -426,6 +488,7 @@ impl cosmic::Application for FleckApplet {
                 popup: None,
                 notes: Vec::new(),
                 anything_visible: false,
+                running: false,
                 tokens: None,
             },
             Task::none(),
@@ -461,6 +524,15 @@ impl cosmic::Application for FleckApplet {
                             cosmic::Action::App(Message::ClickHandled)
                         }),
                     ])
+                }
+            }
+            Message::FleckRunning(running) => {
+                self.running = running;
+                // Nothing to show a menu for once Fleck has gone.
+                if running {
+                    Task::none()
+                } else {
+                    self.close_menu()
                 }
             }
             Message::Token(update) => match update {
@@ -518,6 +590,11 @@ impl cosmic::Application for FleckApplet {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        // An indicator, not a launcher: no Fleck, no icon. Fleck is started
+        // from the app library, and the panel says whether it is up.
+        if !self.running {
+            return cosmic::widget::Space::new().into();
+        }
         let button = self
             .core
             .applet
@@ -536,7 +613,10 @@ impl cosmic::Application for FleckApplet {
     }
 
     fn subscription(&self) -> cosmic::iced::Subscription<Message> {
-        activation_token_subscription(0).map(Message::Token)
+        cosmic::iced::Subscription::batch([
+            activation_token_subscription(0).map(Message::Token),
+            watch_fleck().map(Message::FleckRunning),
+        ])
     }
 
     fn style(&self) -> Option<cosmic::iced::theme::Style> {

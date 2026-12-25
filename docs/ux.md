@@ -258,10 +258,22 @@ Modelled on the Windows Sticky Notes list window.
     as running into the bar. The ruled lines behind the text still span the
     full width.
 
+## Closing and quitting
+
+- **Closing every window does not quit Fleck.** It keeps running with nothing on
+  screen: the panel icon stays, reminders keep firing, and clicking the icon
+  brings the list back. What was open is recorded and every edit written out, so
+  nothing is lost either way.
+- **Quit, from the applet's menu, ends it.** The process stops, the panel icon
+  goes with it, and reminders stop until Fleck runs again.
+
 ## Panel applet
 
-- An icon that lives permanently in the COSMIC top panel: `fleck --applet`, the
-  same program as the app, not a separate binary.
+- An icon in the COSMIC top panel while Fleck is running: `fleck --applet`, the
+  same program as the app, not a separate binary. It is an indicator, not a
+  launcher - no Fleck, no icon - so Fleck itself is started from the app library.
+  The applet watches the session bus, where Fleck owns its name exactly while it
+  is up.
 - **Clicking it opens Fleck's window** — the full notes list, the same as
   launching Fleck from the app library. If Fleck isn't running, this starts it.
 - **Right-clicking it opens a menu**, in this order:
