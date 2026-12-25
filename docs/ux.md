@@ -11,8 +11,8 @@ Plain notes on the experience we want. Not a spec.
   - **Reopen** — takes the theme accent colour. Those notes open, and the list closes.
   - **No thanks** — theme default. The dialog goes away and you stay in the list.
 - If nothing was open when you last quit, you just get the list. No bar.
-- "Open when you last quit" includes the last note you closed, since closing your
-  last window is how you quit.
+- "Open when you last quit" includes the last note you closed: closing the last
+  window records what was open, the same as quitting.
 - Notes deleted since then are left out.
 
 ## The notes list

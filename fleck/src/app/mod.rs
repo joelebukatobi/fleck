@@ -1011,6 +1011,17 @@ impl Fleck {
     /// session (unless this exit already did), write every dirty note, then
     /// exit. `cosmic::iced::exit()` does not run `on_app_exit`, so without
     /// this an edit or rename made in the last autosave interval was lost.
+    /// Closing the last window leaves Fleck running, with no windows: the
+    /// panel icon is how you come back, and reminders keep firing. The
+    /// session is recorded and every edit written out all the same, so a
+    /// crash from here loses nothing - and so the next launch can offer to
+    /// reopen what was open. Only Quit ends the process.
+    fn rest_in_background(&mut self) -> Task<Message> {
+        self.snapshot_session();
+        self.flush_all();
+        Task::none()
+    }
+
     fn exit_app(&mut self) -> Task<Message> {
         if !self.session_snapshotted {
             self.snapshot_session();
@@ -1651,7 +1662,7 @@ impl cosmic::Application for Fleck {
                     // check never races the asynchronous completion of
                     // `window::open` for that note.
                     return if self.intent_visible.is_empty() && !self.background {
-                        self.exit_app()
+                        self.rest_in_background()
                     } else {
                         Task::none()
                     };
@@ -1690,13 +1701,13 @@ impl cosmic::Application for Fleck {
                     return Task::none();
                 }
                 if self.windows.len() == 1 && self.list_window.is_none() && !self.background {
-                    // This is the closing window whose note ended the
-                    // session - snapshot while it's still in `self.windows`
-                    // (browser tab-restore semantics: the last note you
-                    // close is part of "what was open").
-                    let exit = self.exit_app();
+                    // The last window: snapshot while it is still in
+                    // `self.windows` (browser tab-restore semantics - the
+                    // last note you close is part of "what was open"), then
+                    // stay running with nothing on screen.
+                    let resting = self.rest_in_background();
                     self.windows.remove(&id);
-                    exit
+                    resting
                 } else {
                     self.windows.remove(&id);
                     Task::none()
